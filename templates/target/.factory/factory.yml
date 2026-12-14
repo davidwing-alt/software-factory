@@ -1,0 +1,65 @@
+# Software factory config for this repo. The factory reads only this file to learn how to work here.
+# Schema: software-factory/factory/schemas/factory.schema.json
+version: 1
+app: peak-energy-ops
+stack: static-web
+
+commands:
+  install: npm ci
+  setup: npx playwright install --with-deps chromium
+  lint: npm run lint
+  unit: npm test
+  e2e_smoke: npm run test:smoke
+  build: npm run build
+  build_preview: npm run build:preview
+  preview: npm run preview
+
+# Extra command prefixes agents may run, beyond the commands above (the guard hook enforces this list).
+bash_allow:
+  - npx vitest run
+  - npx playwright test
+  - node scripts/build.mjs
+  - node scripts/lint.mjs
+
+paths:
+  source: [src/**]
+  tests: [tests/**]
+  # Agents may read these but never write them (enforced by the guard hook, the scope fence and lint).
+  protected:
+    - src/vendor/**        # PeakSim: compiled bundle, no source in this repo
+    - baseline/**          # the original artifact, kept for comparison
+    - package.json         # dependency changes need a person
+    - package-lock.json
+
+# Which checks QA runs, by what a change touches (used from Phase 2). Anything else runs everything.
+qa_tiers:
+  - when: [src/views/**]
+    run: [lint, unit, e2e_smoke_view]
+  - when: [src/shared/**, src/styles/**, src/index.html, src/boot.js]
+    run: [lint, unit, e2e_smoke]
+  - when: [tests/**]
+    run: [lint, unit, e2e_smoke]
+
+# Which rail views each view file renders, so QA can run one view's smoke test.
+views:
+  src/views/ops.js: [mission, runs, desk]
+  src/views/customers.js: [customers, journeys, agents, arch]
+  src/views/flex.js: [flex]
+  src/views/business.js: [b-mission, b-quotes, b-accounts, b-billing, b-trading, b-desk, b-agents]
+  src/views/business-flex.js: [b-flex]
+
+sizing: { max_size: M, max_files_changed: 12 }
+
+gates:
+  submitters: [davidwing-alt]
+  spec_approvers: [davidwing-alt]
+  code_owners: [davidwing-alt]
+
+build:
+  engine: bmad             # bmad: BMAD bmad-build-auto on the approved plan · plain: Claude Code on the same plan
+
+# Model IDs are pinned in repository variables FACTORY_MODEL_DEFAULT (triage, analysis, spec, PR) and
+# FACTORY_MODEL_BUILD (build), so a model change is a deliberate settings change, reviewed per release.
+
+# Placeholders until the budget question in the design spec is answered (enforced from Phase 3).
+limits: { feature_budget_usd: 15, monthly_budget_usd: 150, build_max_turns: 80 }

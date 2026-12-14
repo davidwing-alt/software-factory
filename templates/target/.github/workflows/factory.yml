@@ -1,0 +1,40 @@
+# Software factory caller. Starts the factory pipeline when a feature request is submitted, when the submitter
+# answers triage's questions, or by hand ("Run workflow") to restart a feature from a stage.
+name: factory
+
+on:
+  issues:
+    types: [opened, labeled]
+  issue_comment:
+    types: [created]
+  workflow_dispatch:
+    inputs:
+      issue: { description: "Issue number", required: true, type: string }
+      from_stage:
+        description: "Stage to restart from"
+        required: true
+        type: choice
+        options: [triage, analysis, spec, build, pr]
+        default: triage
+
+# One run at a time per feature. A queued run never cancels one that is waiting at Gate 1.
+concurrency:
+  group: factory-${{ github.event.issue.number || inputs.issue }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  issues: write
+  actions: read
+
+jobs:
+  factory:
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'issues' && contains(github.event.issue.labels.*.name, 'factory:submitted')) ||
+      (github.event_name == 'issue_comment' && !github.event.issue.pull_request && contains(github.event.issue.labels.*.name, 'stage:needs-info'))
+    uses: davidwing-alt/software-factory/.github/workflows/pipeline.yml@main
+    with:
+      issue: ${{ inputs.issue }}
+      from_stage: ${{ inputs.from_stage || 'triage' }}
+    secrets: inherit

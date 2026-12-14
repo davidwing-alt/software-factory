@@ -1,0 +1,17 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["status", "blocking_condition", "tasks_done", "tasks_total", "checks", "notes"],
+  "properties": {
+    "status": { "enum": ["built", "blocked"] },
+    "blocking_condition": { "type": "string", "maxLength": 500, "description": "why the build stopped, when status is blocked; empty otherwise" },
+    "tasks_done": { "type": "integer", "minimum": 0 },
+    "tasks_total": { "type": "integer", "minimum": 0 },
+    "checks": {
+      "type": "array", "maxItems": 10,
+      "items": { "type": "object", "additionalProperties": false, "required": ["command", "passed"],
+        "properties": { "command": { "type": "string" }, "passed": { "type": "boolean" } } }
+    },
+    "notes": { "type": "string", "maxLength": 1500, "description": "decisions and surprises a reviewer should know about" }
+  }
+}

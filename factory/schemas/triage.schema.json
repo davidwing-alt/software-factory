@@ -1,0 +1,16 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["decision", "type", "size", "risk", "slug", "summary", "questions", "duplicate_of", "reject_reason"],
+  "properties": {
+    "decision": { "enum": ["go", "needs-info", "reject"], "description": "go only when the request is clear, in scope and size S or M" },
+    "type": { "enum": ["feature", "bugfix", "refactor", "chore"] },
+    "size": { "enum": ["S", "M", "L"], "description": "S: one file or view, M: a few files in one area, L: several areas or new architecture" },
+    "risk": { "enum": ["low", "medium", "high"] },
+    "slug": { "type": "string", "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$", "maxLength": 40, "description": "short kebab-case name for the branch and spec folder" },
+    "summary": { "type": "string", "maxLength": 600, "description": "one paragraph restating the request in your own words" },
+    "questions": { "type": "array", "items": { "type": "string", "maxLength": 300 }, "maxItems": 5, "description": "clarifying questions for the submitter; required when decision is needs-info" },
+    "duplicate_of": { "type": ["integer", "null"], "description": "issue number this duplicates, or null" },
+    "reject_reason": { "type": "string", "maxLength": 400, "description": "why, when decision is reject; empty otherwise" }
+  }
+}

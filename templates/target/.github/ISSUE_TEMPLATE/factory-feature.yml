@@ -1,0 +1,34 @@
+name: Factory feature request
+description: Ask the software factory to specify, build and open a PR for a small feature. A person approves the spec and the PR.
+title: "[factory] "
+labels: ["factory", "factory:submitted"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        The factory turns this into a BMAD spec for approval, then code and a pull request. Keep it to one small change (size S or M).
+  - type: textarea
+    id: what
+    attributes:
+      label: What should change
+      description: The need, in your own words. What should someone be able to do or see?
+    validations: { required: true }
+  - type: textarea
+    id: why
+    attributes:
+      label: Why / who benefits
+      description: Who needs this and why. This becomes the spec's problem statement.
+    validations: { required: true }
+  - type: textarea
+    id: acceptance
+    attributes:
+      label: How we'll know it works
+      description: Optional. Observable checks that seed the acceptance criteria.
+    validations: { required: false }
+  - type: dropdown
+    id: priority
+    attributes:
+      label: Priority
+      options: [Normal, High, Low]
+      default: 0
+    validations: { required: true }

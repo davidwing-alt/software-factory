@@ -1,0 +1,12 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["title", "summary", "changes", "how_to_test", "risks"],
+  "properties": {
+    "title": { "type": "string", "maxLength": 72, "description": "PR title in the imperative, no issue number" },
+    "summary": { "type": "string", "maxLength": 800, "description": "what changed and why, for a reviewer who has not read the spec" },
+    "changes": { "type": "array", "items": { "type": "string", "maxLength": 200 }, "minItems": 1, "maxItems": 12, "description": "one line per notable change, naming the file" },
+    "how_to_test": { "type": "array", "items": { "type": "string", "maxLength": 200 }, "minItems": 1, "maxItems": 8 },
+    "risks": { "type": "array", "items": { "type": "string", "maxLength": 200 }, "maxItems": 6 }
+  }
+}

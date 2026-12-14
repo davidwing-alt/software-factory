@@ -1,0 +1,29 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["files", "tests", "conventions", "risks", "summary"],
+  "properties": {
+    "summary": { "type": "string", "maxLength": 800, "description": "how the feature fits the codebase, in a few sentences" },
+    "files": {
+      "type": "array", "minItems": 1, "maxItems": 25,
+      "items": {
+        "type": "object", "additionalProperties": false, "required": ["path", "role", "reason"],
+        "properties": {
+          "path": { "type": "string" },
+          "role": { "enum": ["change", "create", "read"] },
+          "reason": { "type": "string", "maxLength": 300 },
+          "symbols": { "type": "array", "items": { "type": "string" }, "maxItems": 10 }
+        }
+      }
+    },
+    "tests": {
+      "type": "array", "maxItems": 15,
+      "items": {
+        "type": "object", "additionalProperties": false, "required": ["path", "covers", "command"],
+        "properties": { "path": { "type": "string" }, "covers": { "type": "string" }, "command": { "type": "string" } }
+      }
+    },
+    "conventions": { "type": "array", "items": { "type": "string", "maxLength": 300 }, "maxItems": 12 },
+    "risks": { "type": "array", "items": { "type": "string", "maxLength": 300 }, "maxItems": 10 }
+  }
+}

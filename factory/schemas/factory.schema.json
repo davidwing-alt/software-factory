@@ -1,0 +1,56 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "Target repo config: .factory/factory.yml",
+  "type": "object",
+  "required": ["version", "app", "commands", "paths", "gates"],
+  "properties": {
+    "version": { "const": 1 },
+    "app": { "type": "string", "pattern": "^[a-z0-9][a-z0-9-]*$" },
+    "stack": { "type": "string" },
+    "commands": {
+      "type": "object",
+      "required": ["install", "unit", "build"],
+      "additionalProperties": { "type": "string", "minLength": 1 }
+    },
+    "paths": {
+      "type": "object",
+      "required": ["source", "tests"],
+      "properties": {
+        "source": { "type": "array", "items": { "type": "string" }, "minItems": 1 },
+        "tests": { "type": "array", "items": { "type": "string" }, "minItems": 1 },
+        "protected": { "type": "array", "items": { "type": "string" } }
+      }
+    },
+    "qa_tiers": { "type": "array" },
+    "views": { "type": "object" },
+    "sizing": {
+      "type": "object",
+      "properties": {
+        "max_size": { "enum": ["S", "M", "L"] },
+        "max_files_changed": { "type": "integer", "minimum": 1 }
+      }
+    },
+    "gates": {
+      "type": "object",
+      "required": ["submitters", "spec_approvers", "code_owners"],
+      "properties": {
+        "submitters": { "type": "array", "items": { "type": "string" }, "minItems": 1 },
+        "spec_approvers": { "type": "array", "items": { "type": "string" }, "minItems": 1 },
+        "code_owners": { "type": "array", "items": { "type": "string" }, "minItems": 1 }
+      }
+    },
+    "models": { "type": "object" },
+    "build": {
+      "type": "object",
+      "properties": { "engine": { "enum": ["bmad", "plain"] } }
+    },
+    "limits": {
+      "type": "object",
+      "properties": {
+        "feature_budget_usd": { "type": "number", "exclusiveMinimum": 0 },
+        "monthly_budget_usd": { "type": "number", "exclusiveMinimum": 0 },
+        "build_max_turns": { "type": "integer", "minimum": 1 }
+      }
+    }
+  }
+}
