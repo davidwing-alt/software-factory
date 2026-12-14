@@ -37,7 +37,7 @@ jobs:
       result: ${{ steps.claude.outputs.structured_output }}
       cost: ${{ steps.save.outputs.cost }}
     env:
-      RUN_DIR: ${{ github.workspace }}/../factory-run
+      RUN_DIR: /tmp/factory-run   # absolute, outside the checkout; upload-artifact rejects paths with ".."
       TARGET_DIR: ${{ github.workspace }}
       CLI: ${{ github.workspace }}/.factory-src/factory/scripts/cli.mjs
     steps:

@@ -21,7 +21,7 @@ permissions:
   contents: read
 
 env:
-  RUN_DIR: ${{ github.workspace }}/../factory-run
+  RUN_DIR: /tmp/factory-run   # absolute, outside the checkout; upload-artifact rejects paths with ".."
   CLI: .factory-src/factory/scripts/cli.mjs
 
 jobs:
