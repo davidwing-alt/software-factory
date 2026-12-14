@@ -33,7 +33,8 @@ function fromIssueForm(body) {
   const parts = body.split(/^###\s+(.+)$/m);
   for (let i = 1; i < parts.length; i += 2) {
     const f = fieldFor(parts[i]);
-    if (f) out[f] = parts[i + 1].trim();
+    // A field ends at a horizontal rule: tools often append a signature footer after the last field.
+    if (f) out[f] = parts[i + 1].split(/^\s*(?:-{3,}|\*{3,}|_{3,})\s*$/m)[0].trim();
   }
   return out;
 }
@@ -48,7 +49,7 @@ export function parseRequest({ title, body }) {
     what: clean(raw.what),
     why: clean(raw.why),
     acceptance: clean(raw.acceptance),
-    priority: clean(raw.priority) || "Normal",
+    priority: clean(clean(raw.priority).split("\n")[0]) || "Normal",
   };
   const errors = [];
   if (!request.title) errors.push("The request has no title.");
