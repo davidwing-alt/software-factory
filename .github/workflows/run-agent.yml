@@ -118,6 +118,15 @@ jobs:
           EXECUTION_FILE: ${{ steps.claude.outputs.execution_file }}
         run: node "$CLI" save-output --agent "${{ inputs.agent }}"
 
+      - name: Explain a failed agent run
+        if: failure() && steps.claude.conclusion == 'failure'
+        env:
+          EXECUTION_FILE: ${{ runner.temp }}/claude-execution-output.json
+        run: |
+          # The action hides the agent's output. Print only the final result message (API errors land here).
+          [ -f "$EXECUTION_FILE" ] || { echo "No execution log."; exit 0; }
+          node -e 'const l=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));const r=[].concat(l).reverse().find(e=>e.type==="result")||{};console.log("::error::Agent result:",String(r.result??r.subtype??"unknown").slice(0,500))' "$EXECUTION_FILE"
+
       - name: Collect changed files as a patch
         if: inputs.agent == 'spec-writer' || inputs.agent == 'build'
         run: |
