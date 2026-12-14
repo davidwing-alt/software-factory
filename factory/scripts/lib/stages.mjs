@@ -28,4 +28,5 @@ export const stageLabel = id => {
 };
 
 // Stages a run can start from (workflow_dispatch from_stage). Gate 1 always runs before build.
-export const ENTRY_POINTS = ["triage", "analysis", "spec", "build", "pr"];
+// Indexes are used by pipeline.yml (start == N), so new entry points go at the end.
+export const ENTRY_POINTS = ["triage", "analysis", "spec", "build", "pr", "qa"];

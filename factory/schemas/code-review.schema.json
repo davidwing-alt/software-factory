@@ -1,0 +1,29 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["summary", "findings", "plan_alignment"],
+  "properties": {
+    "summary": { "type": "string", "maxLength": 800 },
+    "findings": {
+      "type": "array", "maxItems": 20,
+      "items": { "type": "object", "additionalProperties": false, "required": ["severity", "confidence", "category", "file", "line", "title", "detail", "fix"],
+        "properties": {
+          "severity": { "enum": ["P0", "P1", "P2", "P3"], "description": "P0 breaks production or data, P1 a real bug users will hit, P2 a likely problem or a missed rule, P3 minor" },
+          "confidence": { "type": "integer", "minimum": 0, "maximum": 100 },
+          "category": { "enum": ["bug", "claude-md", "plan", "test", "performance", "accessibility"] },
+          "file": { "type": "string" },
+          "line": { "type": "integer", "minimum": 0 },
+          "title": { "type": "string", "maxLength": 160 },
+          "detail": { "type": "string", "maxLength": 800, "description": "the failure scenario: inputs or state, and what goes wrong" },
+          "fix": { "type": "string", "maxLength": 500 } } }
+    },
+    "plan_alignment": {
+      "type": "array", "maxItems": 30,
+      "items": { "type": "object", "additionalProperties": false, "required": ["ac", "implemented", "evidence"],
+        "properties": {
+          "ac": { "type": "string", "pattern": "^AC-[0-9]+$" },
+          "implemented": { "type": "boolean" },
+          "evidence": { "type": "string", "maxLength": 300 } } }
+    }
+  }
+}

@@ -14,7 +14,7 @@ on:
         description: "Stage to restart from"
         required: true
         type: choice
-        options: [triage, analysis, spec, build, pr]
+        options: [triage, analysis, spec, build, qa, pr]
         default: triage
 
 # One run at a time per feature. A queued run never cancels one that is waiting at Gate 1.

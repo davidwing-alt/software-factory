@@ -1,0 +1,76 @@
+# One fix pass: the build agent fixes the blocking items from the last quality pass (quality.json on the branch),
+# then a fresh runner re-checks the patch (scope fence, spec lock) and pushes it as the factory's App.
+name: factory-fix
+
+on:
+  workflow_call:
+    inputs:
+      issue: { type: string, required: true }
+      slug: { type: string, required: true }
+      branch: { type: string, required: true }
+      default_branch: { type: string, required: true }
+      pass: { type: number, required: true, description: "1 or 2" }
+      factory_repo: { type: string, required: false, default: davidwing-alt/software-factory }
+      factory_ref: { type: string, required: false, default: main }
+    secrets:
+      ANTHROPIC_API_KEY: { required: true }
+      FACTORY_APP_PRIVATE_KEY: { required: true }
+
+permissions:
+  contents: read
+
+env:
+  RUN_DIR: /tmp/factory-run
+  CLI: .factory-src/factory/scripts/cli.mjs
+  ISSUE: ${{ inputs.issue }}
+  SLUG: ${{ inputs.slug }}
+  BRANCH: ${{ inputs.branch }}
+
+jobs:
+  fix:
+    uses: davidwing-alt/software-factory/.github/workflows/run-agent.yml@main
+    with:
+      agent: fix
+      issue: ${{ inputs.issue }}
+      ref: ${{ inputs.branch }}
+      slug: ${{ inputs.slug }}
+      default_branch: ${{ inputs.default_branch }}
+      artifact_suffix: -${{ inputs.pass }}
+      model: ${{ vars.FACTORY_MODEL_BUILD }}
+      timeout: 30
+      factory_repo: ${{ inputs.factory_repo }}
+      factory_ref: ${{ inputs.factory_ref }}
+    secrets:
+      ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+
+  push-fix:
+    name: push fix
+    needs: fix
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions: { contents: read, issues: write }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { ref: "${{ inputs.branch }}", persist-credentials: false }
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { repository: "${{ inputs.factory_repo }}", ref: "${{ inputs.factory_ref }}", path: .factory-src, persist-credentials: false }
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with: { node-version: 22 }
+      - run: npm ci --prefix .factory-src --omit=dev --no-audit --no-fund
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: { name: "factory-fix-${{ inputs.pass }}", path: "${{ env.RUN_DIR }}" }
+      - name: Apply the fix, re-check the scope fence and the spec lock
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: node "$CLI" apply-change --mode fix --issue "$ISSUE" --slug "$SLUG" --dir "$RUN_DIR"
+      - id: app
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with: { client-id: "${{ vars.FACTORY_APP_CLIENT_ID }}", private-key: "${{ secrets.FACTORY_APP_PRIVATE_KEY }}", permission-contents: write }
+      - env:
+          APP_TOKEN: ${{ steps.app.outputs.token }}
+          APP_SLUG: ${{ steps.app.outputs.app-slug }}
+          GH_TOKEN: ${{ github.token }}
+          COST: ${{ needs.fix.outputs.cost }}
+        run: |
+          .factory-src/factory/scripts/push.sh "$BRANCH" "factory(#${ISSUE}): fix pass ${{ inputs.pass }}"
+          node "$CLI" status --issue "$ISSUE" --stage fixing --result "fix pass ${{ inputs.pass }} done" --cost "${COST:-}"
+          node "$CLI" status --issue "$ISSUE" --stage qa --result running --next qa

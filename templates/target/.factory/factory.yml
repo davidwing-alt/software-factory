@@ -10,6 +10,8 @@ commands:
   lint: npm run lint
   unit: npm test
   e2e_smoke: npm run test:smoke
+  # One view's smoke tests plus the feature's acceptance-criteria tests. The factory fills in {grep}.
+  e2e_smoke_view: npm run build && npm run build:preview && npx playwright test --trace off --grep "{grep}"
   build: npm run build
   build_preview: npm run build:preview
   preview: npm run preview
@@ -31,14 +33,15 @@ paths:
     - package.json         # dependency changes need a person
     - package-lock.json
 
-# Which checks QA runs, by what a change touches (used from Phase 2). Anything else runs everything.
+# Which checks QA runs, by what a change touches. Each changed file picks the first tier that matches; a file no tier
+# covers runs everything. Test files never raise the tier: the feature's own acceptance-criteria tests always run.
 qa_tiers:
   - when: [src/views/**]
     run: [lint, unit, e2e_smoke_view]
   - when: [src/shared/**, src/styles/**, src/index.html, src/boot.js]
     run: [lint, unit, e2e_smoke]
-  - when: [tests/**]
-    run: [lint, unit, e2e_smoke]
+  - when: ["*.md", docs/**]
+    run: [lint, build]
 
 # Which rail views each view file renders, so QA can run one view's smoke test.
 views:

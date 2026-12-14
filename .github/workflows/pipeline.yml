@@ -1,16 +1,21 @@
 # The factory pipeline: one run per feature, jobs chained by `needs`. Stage order, gates and label changes are
 # decided here and in factory/scripts/cli.mjs; agents only do their one job and return schema-checked JSON.
 #
-#   intake → triage → route → analysis → save → spec → open spec PR → Gate 1 → build → push → PR agent → ready PR
+#   intake → triage → route → analysis → save → spec → open spec PR → Gate 1 → build → push
+#     → quality-0 (QA agent, checks, code ∥ security review) ─pass─────────────────────────────┐
+#        └fix→ fix-1 → quality-1 ─pass──────────────────────────────────────────────────────────┤
+#                         └fix→ fix-2 → quality-2 ─pass─────────────────────────────────────────┤
+#                                          └still failing → factory:blocked                      ▼
+#                                                                               PR agent → ready PR (Gate 2)
 #
-# Phase 1 (walking skeleton): QA, code review, security review and the fix loop arrive in Phase 2.
+# Actions has no loops, so the fix loop is unrolled to two passes.
 name: factory-pipeline
 
 on:
   workflow_call:
     inputs:
       issue: { type: string, required: false, default: "", description: "Issue number (workflow_dispatch); taken from the event otherwise" }
-      from_stage: { type: string, required: false, default: triage, description: "triage, analysis, spec, build or pr" }
+      from_stage: { type: string, required: false, default: triage, description: "triage, analysis, spec, build, qa or pr" }
       factory_repo: { type: string, required: false, default: davidwing-alt/software-factory }
       factory_ref: { type: string, required: false, default: main }
     secrets:
@@ -264,7 +269,7 @@ jobs:
           COST: ${{ needs.spec.outputs.cost }}
         run: |
           node "$CLI" status --issue "$ISSUE" --stage spec --result "done" --cost "${COST:-}" --pr "${{ steps.pr.outputs.pr }}"
-          node "$CLI" status --issue "$ISSUE" --stage spec-review --result running --next spec-review
+          node "$CLI" status --issue "$ISSUE" --stage spec-review --result running --next spec-review --spec-hash "${{ steps.plan.outputs.spec_hash }}"
 
   gate-1:
     name: gate-1 (approve the spec)
@@ -295,6 +300,7 @@ jobs:
     with:
       agent: build
       issue: ${{ needs.intake.outputs.issue }}
+      default_branch: ${{ needs.intake.outputs.default_branch }}
       ref: ${{ needs.route.outputs.branch || needs.intake.outputs.branch }}
       slug: ${{ needs.route.outputs.slug || needs.intake.outputs.slug }}
       model: ${{ vars.FACTORY_MODEL_BUILD }}
@@ -324,17 +330,10 @@ jobs:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with: { name: factory-build, path: "${{ env.RUN_DIR }}" }
       - name: Apply the build, re-check the scope fence and the spec lock
-        env: { LOCKED: "${{ needs.open-spec-pr.outputs.spec_hash || needs.intake.outputs.spec_hash }}" }
-        run: |
-          git apply --index "$RUN_DIR/out/changes.patch"
-          git diff --cached --name-only > "$RUN_DIR/files.txt"
-          node "$CLI" check-patch --mode build --files "$RUN_DIR/files.txt" --issue "$ISSUE" --slug "$SLUG"
-          now=$(node --input-type=module -e 'import { specHash } from "./.factory-src/factory/scripts/lib/plan.mjs"; import { readFileSync } from "node:fs"; console.log(specHash(readFileSync(process.argv[1], "utf8")))' "specs/${ISSUE}-${SLUG}/plan-${SLUG}.md")
-          if [ -n "$LOCKED" ] && [ "$now" != "$LOCKED" ]; then echo "::error::Spec lock broken: the build changed the approved parts of the plan."; exit 1; fi
-          status=$(node -p 'require(process.argv[1]).status' "$RUN_DIR/out/build.json")
-          if [ "$status" != "built" ]; then echo "::error::The build agent stopped: $(node -p 'require(process.argv[1]).blocking_condition' "$RUN_DIR/out/build.json")"; exit 1; fi
-          cp "$RUN_DIR/out/build.json" "specs/${ISSUE}-${SLUG}/factory/build.json"
-          git add "specs/${ISSUE}-${SLUG}/factory/build.json"
+        env:
+          GH_TOKEN: ${{ github.token }}
+          LOCKED: ${{ needs.open-spec-pr.outputs.spec_hash || needs.intake.outputs.spec_hash }}
+        run: node "$CLI" apply-change --mode build --issue "$ISSUE" --slug "$SLUG" --dir "$RUN_DIR" --locked "$LOCKED"
       - id: app
         uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with: { client-id: "${{ vars.FACTORY_APP_CLIENT_ID }}", private-key: "${{ secrets.FACTORY_APP_PRIVATE_KEY }}", permission-contents: write }
@@ -346,16 +345,94 @@ jobs:
         run: |
           .factory-src/factory/scripts/push.sh "$BRANCH" "factory(#${ISSUE}): build"
           node "$CLI" status --issue "$ISSUE" --stage build --result built --cost "${COST:-}"
+          node "$CLI" status --issue "$ISSUE" --stage qa --result running --next qa
 
-  pr:
+  quality-0:
     needs: [intake, route, push-build]
     if: >-
       !failure() && !cancelled() && needs.intake.outputs.proceed == 'true' &&
-      (needs.push-build.result == 'success' || needs.intake.outputs.start == '4')
+      (needs.push-build.result == 'success' || needs.intake.outputs.start == '5')
+    uses: davidwing-alt/software-factory/.github/workflows/quality.yml@main
+    with:
+      issue: ${{ needs.intake.outputs.issue }}
+      slug: ${{ needs.route.outputs.slug || needs.intake.outputs.slug }}
+      branch: ${{ needs.route.outputs.branch || needs.intake.outputs.branch }}
+      default_branch: ${{ needs.intake.outputs.default_branch }}
+      pass: 0
+      run_qa: true
+      factory_repo: ${{ inputs.factory_repo }}
+      factory_ref: ${{ inputs.factory_ref }}
+    secrets: &secrets
+      ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+      FACTORY_APP_PRIVATE_KEY: ${{ secrets.FACTORY_APP_PRIVATE_KEY }}
+
+  fix-1:
+    needs: [intake, route, quality-0]
+    if: "!failure() && !cancelled() && needs.quality-0.outputs.verdict == 'fix'"
+    uses: davidwing-alt/software-factory/.github/workflows/fix.yml@main
+    with:
+      issue: ${{ needs.intake.outputs.issue }}
+      slug: ${{ needs.route.outputs.slug || needs.intake.outputs.slug }}
+      branch: ${{ needs.route.outputs.branch || needs.intake.outputs.branch }}
+      default_branch: ${{ needs.intake.outputs.default_branch }}
+      pass: 1
+      factory_repo: ${{ inputs.factory_repo }}
+      factory_ref: ${{ inputs.factory_ref }}
+    secrets: *secrets
+
+  quality-1:
+    needs: [intake, route, fix-1]
+    if: "!failure() && !cancelled() && needs.fix-1.result == 'success'"
+    uses: davidwing-alt/software-factory/.github/workflows/quality.yml@main
+    with:
+      issue: ${{ needs.intake.outputs.issue }}
+      slug: ${{ needs.route.outputs.slug || needs.intake.outputs.slug }}
+      branch: ${{ needs.route.outputs.branch || needs.intake.outputs.branch }}
+      default_branch: ${{ needs.intake.outputs.default_branch }}
+      pass: 1
+      factory_repo: ${{ inputs.factory_repo }}
+      factory_ref: ${{ inputs.factory_ref }}
+    secrets: *secrets
+
+  fix-2:
+    needs: [intake, route, quality-1]
+    if: "!failure() && !cancelled() && needs.quality-1.outputs.verdict == 'fix'"
+    uses: davidwing-alt/software-factory/.github/workflows/fix.yml@main
+    with:
+      issue: ${{ needs.intake.outputs.issue }}
+      slug: ${{ needs.route.outputs.slug || needs.intake.outputs.slug }}
+      branch: ${{ needs.route.outputs.branch || needs.intake.outputs.branch }}
+      default_branch: ${{ needs.intake.outputs.default_branch }}
+      pass: 2
+      factory_repo: ${{ inputs.factory_repo }}
+      factory_ref: ${{ inputs.factory_ref }}
+    secrets: *secrets
+
+  quality-2:
+    needs: [intake, route, fix-2]
+    if: "!failure() && !cancelled() && needs.fix-2.result == 'success'"
+    uses: davidwing-alt/software-factory/.github/workflows/quality.yml@main
+    with:
+      issue: ${{ needs.intake.outputs.issue }}
+      slug: ${{ needs.route.outputs.slug || needs.intake.outputs.slug }}
+      branch: ${{ needs.route.outputs.branch || needs.intake.outputs.branch }}
+      default_branch: ${{ needs.intake.outputs.default_branch }}
+      pass: 2
+      factory_repo: ${{ inputs.factory_repo }}
+      factory_ref: ${{ inputs.factory_ref }}
+    secrets: *secrets
+
+  pr:
+    needs: [intake, route, quality-0, quality-1, quality-2]
+    if: >-
+      !failure() && !cancelled() && needs.intake.outputs.proceed == 'true' &&
+      (needs.quality-0.outputs.verdict == 'pass' || needs.quality-1.outputs.verdict == 'pass' ||
+       needs.quality-2.outputs.verdict == 'pass' || needs.intake.outputs.start == '4')
     uses: davidwing-alt/software-factory/.github/workflows/run-agent.yml@main
     with:
       agent: pr
       issue: ${{ needs.intake.outputs.issue }}
+      default_branch: ${{ needs.intake.outputs.default_branch }}
       ref: ${{ needs.route.outputs.branch || needs.intake.outputs.branch }}
       slug: ${{ needs.route.outputs.slug || needs.intake.outputs.slug }}
       model: ${{ vars.FACTORY_MODEL_DEFAULT }}
@@ -415,7 +492,8 @@ jobs:
 
   blocked:
     name: mark blocked
-    needs: [intake, triage, route, analysis, save-context, spec, open-spec-pr, gate-1, build, push-build, pr, ready-pr]
+    needs: [intake, triage, route, analysis, save-context, spec, open-spec-pr, gate-1, build, push-build,
+      quality-0, fix-1, quality-1, fix-2, quality-2, pr, ready-pr]
     if: always() && needs.intake.outputs.proceed == 'true' && (contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled'))
     runs-on: ubuntu-24.04
     timeout-minutes: 5

@@ -1,0 +1,198 @@
+# One quality pass over a built feature branch. The pipeline calls it up to three times (after the build, and after
+# each of at most two fix passes).
+#
+#   QA agent (first pass only) → verify (deterministic checks, AC conformance, dependency review)
+#     → code review ∥ security review (only if verify passed) → decide: pass, fix or blocked
+#
+# Agent reviews advise; the deterministic checks, the decide rules in factory/scripts/lib/quality.mjs and the human
+# at Gate 2 decide.
+name: factory-quality
+
+on:
+  workflow_call:
+    inputs:
+      issue: { type: string, required: true }
+      slug: { type: string, required: true }
+      branch: { type: string, required: true }
+      default_branch: { type: string, required: true }
+      pass: { type: number, required: true, description: "0 after the build, 1 and 2 after fix passes" }
+      run_qa: { type: boolean, required: false, default: false }
+      factory_repo: { type: string, required: false, default: davidwing-alt/software-factory }
+      factory_ref: { type: string, required: false, default: main }
+    secrets:
+      ANTHROPIC_API_KEY: { required: true }
+      FACTORY_APP_PRIVATE_KEY: { required: true }
+    outputs:
+      verdict:
+        description: pass, fix or blocked
+        value: ${{ jobs.decide.outputs.verdict }}
+
+permissions:
+  contents: read
+
+env:
+  RUN_DIR: /tmp/factory-run
+  CLI: .factory-src/factory/scripts/cli.mjs
+  ISSUE: ${{ inputs.issue }}
+  SLUG: ${{ inputs.slug }}
+  BRANCH: ${{ inputs.branch }}
+  DEFAULT_BRANCH: ${{ inputs.default_branch }}
+
+jobs:
+  qa:
+    if: inputs.run_qa
+    uses: davidwing-alt/software-factory/.github/workflows/run-agent.yml@main
+    with:
+      agent: qa
+      issue: ${{ inputs.issue }}
+      ref: ${{ inputs.branch }}
+      slug: ${{ inputs.slug }}
+      default_branch: ${{ inputs.default_branch }}
+      artifact_suffix: -p${{ inputs.pass }}
+      model: ${{ vars.FACTORY_MODEL_DEFAULT }}
+      timeout: 25
+      factory_repo: ${{ inputs.factory_repo }}
+      factory_ref: ${{ inputs.factory_ref }}
+    secrets:
+      ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+
+  verify:
+    needs: qa
+    if: "!failure() && !cancelled()"
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    permissions: { contents: read, issues: write }
+    outputs:
+      passed: ${{ steps.verify.outputs.passed }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { ref: "${{ inputs.branch }}", fetch-depth: 0, persist-credentials: false }
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { repository: "${{ inputs.factory_repo }}", ref: "${{ inputs.factory_ref }}", path: .factory-src, persist-credentials: false }
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with: { node-version: 22 }
+      - run: npm ci --prefix .factory-src --omit=dev --no-audit --no-fund
+      - if: inputs.run_qa
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: { name: "factory-qa-p${{ inputs.pass }}", path: "${{ env.RUN_DIR }}" }
+      - name: Apply the QA agent's tests (test paths only)
+        if: inputs.run_qa
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: node "$CLI" apply-change --mode qa --issue "$ISSUE" --slug "$SLUG" --dir "$RUN_DIR"
+      - id: app
+        if: inputs.run_qa
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with: { client-id: "${{ vars.FACTORY_APP_CLIENT_ID }}", private-key: "${{ secrets.FACTORY_APP_PRIVATE_KEY }}", permission-contents: write }
+      - name: Push the QA tests
+        if: inputs.run_qa
+        env:
+          APP_TOKEN: ${{ steps.app.outputs.token }}
+          APP_SLUG: ${{ steps.app.outputs.app-slug }}
+        run: |
+          .factory-src/factory/scripts/push.sh "$BRANCH" "factory(#${ISSUE}): QA tests"
+      - name: Install the target repo's dependencies
+        run: |
+          read_cmd() { node -e 'const y=require("./.factory-src/node_modules/yaml");console.log(y.parse(require("fs").readFileSync(".factory/factory.yml","utf8")).commands[process.argv[1]]||"")' "$1"; }
+          install=$(read_cmd install); setup=$(read_cmd setup)
+          echo "+ $install"; bash -c "$install"
+          if [ -n "$setup" ]; then echo "+ $setup"; bash -c "$setup"; fi
+      - name: Dependency review
+        id: deps
+        continue-on-error: true
+        uses: actions/dependency-review-action@bbc44d14a204704ccc493733616cd1e93a0321ec # v5.0.1
+        with:
+          base-ref: ${{ inputs.default_branch }}
+          head-ref: ${{ inputs.branch }}
+          fail-on-severity: moderate
+          comment-summary-in-pr: never
+      - name: Right-sized checks and acceptance-criteria conformance
+        id: verify
+        env:
+          DEP_REVIEW: ${{ steps.deps.outcome }}
+          TARGET_DIR: ${{ github.workspace }}
+        run: node "$CLI" verify --issue "$ISSUE" --slug "$SLUG"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: { name: "factory-verify-p${{ inputs.pass }}", path: "${{ env.RUN_DIR }}/out/verify.json", retention-days: 30 }
+
+  code-review:
+    needs: verify
+    if: needs.verify.outputs.passed == 'true'
+    uses: davidwing-alt/software-factory/.github/workflows/run-agent.yml@main
+    with:
+      agent: code-review
+      issue: ${{ inputs.issue }}
+      ref: ${{ inputs.branch }}
+      slug: ${{ inputs.slug }}
+      default_branch: ${{ inputs.default_branch }}
+      artifact_suffix: -p${{ inputs.pass }}
+      model: ${{ vars.FACTORY_MODEL_DEFAULT }}
+      timeout: 15
+      factory_repo: ${{ inputs.factory_repo }}
+      factory_ref: ${{ inputs.factory_ref }}
+    secrets:
+      ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+
+  security-review:
+    needs: verify
+    if: needs.verify.outputs.passed == 'true'
+    uses: davidwing-alt/software-factory/.github/workflows/run-agent.yml@main
+    with:
+      agent: security-review
+      issue: ${{ inputs.issue }}
+      ref: ${{ inputs.branch }}
+      slug: ${{ inputs.slug }}
+      default_branch: ${{ inputs.default_branch }}
+      artifact_suffix: -p${{ inputs.pass }}
+      model: ${{ vars.FACTORY_MODEL_DEFAULT }}
+      timeout: 12
+      factory_repo: ${{ inputs.factory_repo }}
+      factory_ref: ${{ inputs.factory_ref }}
+    secrets:
+      ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+
+  decide:
+    needs: [qa, verify, code-review, security-review]
+    if: "!failure() && !cancelled() && needs.verify.result == 'success'"
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions: { contents: read, issues: write }
+    outputs:
+      verdict: ${{ steps.decide.outputs.verdict }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { ref: "${{ inputs.branch }}", persist-credentials: false }
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { repository: "${{ inputs.factory_repo }}", ref: "${{ inputs.factory_ref }}", path: .factory-src, persist-credentials: false }
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with: { node-version: 22 }
+      - run: npm ci --prefix .factory-src --omit=dev --no-audit --no-fund
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: { pattern: "factory-{qa,code-review,security-review}-p${{ inputs.pass }}", merge-multiple: true, path: "${{ env.RUN_DIR }}" }
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: { name: "factory-verify-p${{ inputs.pass }}", path: "${{ env.RUN_DIR }}/out" }
+      - name: Decide pass, fix or blocked
+        id: decide
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TARGET_DIR: ${{ github.workspace }}
+        run: >
+          node "$CLI" decide --issue "$ISSUE" --slug "$SLUG" --pass "${{ inputs.pass }}" --max-pass 2
+          --cost-qa "${{ needs.qa.outputs.cost }}" --cost-code-review "${{ needs.code-review.outputs.cost }}"
+          --cost-security-review "${{ needs.security-review.outputs.cost }}"
+      - id: app
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ vars.FACTORY_APP_CLIENT_ID }}
+          private-key: ${{ secrets.FACTORY_APP_PRIVATE_KEY }}
+          permission-contents: write
+          permission-pull-requests: write
+          permission-issues: write
+      - name: Record the result on the branch and the PR
+        env:
+          APP_TOKEN: ${{ steps.app.outputs.token }}
+          APP_SLUG: ${{ steps.app.outputs.app-slug }}
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          TARGET_DIR: ${{ github.workspace }}
+        run: |
+          .factory-src/factory/scripts/push.sh "$BRANCH" "factory(#${ISSUE}): quality pass $(( ${{ inputs.pass }} + 1 ))"
+          node "$CLI" review-comment --issue "$ISSUE"

@@ -6,13 +6,15 @@ name: run-agent
 on:
   workflow_call:
     inputs:
-      agent: { type: string, required: true, description: "triage, analyst, spec-writer, build or pr" }
+      agent: { type: string, required: true, description: "triage, analyst, spec-writer, build, qa, code-review, security-review, fix or pr" }
       issue: { type: string, required: true }
       ref: { type: string, required: true, description: "Branch or commit of the target repo to check out" }
       slug: { type: string, required: false, default: "" }
       base_sha: { type: string, required: false, default: "" }
       model: { type: string, required: true }
       timeout: { type: number, required: false, default: 10 }
+      default_branch: { type: string, required: false, default: main }
+      artifact_suffix: { type: string, required: false, default: "", description: "Keeps artifact names unique when an agent runs more than once (fix passes)" }
       factory_repo: { type: string, required: false, default: davidwing-alt/software-factory }
       factory_ref: { type: string, required: false, default: main }
     secrets:
@@ -39,13 +41,18 @@ jobs:
     env:
       RUN_DIR: /tmp/factory-run   # absolute, outside the checkout; upload-artifact rejects paths with ".."
       TARGET_DIR: ${{ github.workspace }}
+      DEFAULT_BRANCH: ${{ inputs.default_branch }}
+      WRITES: ${{ contains(fromJSON('["spec-writer","build","qa","fix"]'), inputs.agent) }}
+      RUNS_CODE: ${{ contains(fromJSON('["build","qa","fix"]'), inputs.agent) }}
+      REVIEWER: ${{ contains(fromJSON('["code-review","security-review"]'), inputs.agent) }}
       CLI: ${{ github.workspace }}/.factory-src/factory/scripts/cli.mjs
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ inputs.ref }}
           persist-credentials: false
-          fetch-depth: ${{ inputs.agent == 'pr' && '0' || '1' }}
+          # Every agent after the spec compares against the default branch, and BMAD needs the plan's baseline commit.
+          fetch-depth: ${{ contains(fromJSON('["triage","analyst","spec-writer"]'), inputs.agent) && '1' || '0' }}
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: ${{ inputs.factory_repo }}
@@ -68,14 +75,19 @@ jobs:
         run: node "$CLI" inputs --issue "${{ inputs.issue }}" --slug "${{ inputs.slug }}"
       - name: Diff for the PR agent
         if: inputs.agent == 'pr'
-        env:
-          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         run: |
           git diff "origin/${DEFAULT_BRANCH}...HEAD" -- . ':(exclude)specs/*/factory/*' > "$RUN_DIR/diff.patch"
           git diff --stat "origin/${DEFAULT_BRANCH}...HEAD" > "$RUN_DIR/diffstat.txt"
 
+      - name: Show the whole feature as uncommitted changes (reviewers)
+        if: env.REVIEWER == 'true'
+        run: |
+          # Reviewers are read-only and never push, so this only changes what "the current diff" means for them.
+          git reset -q --soft "$(git merge-base "origin/${DEFAULT_BRANCH}" HEAD)"
+          git status --short
+
       - name: Install the target repo's dependencies
-        if: inputs.agent == 'build'
+        if: env.RUNS_CODE == 'true'
         run: |
           install=$(node -e 'const y=require("./.factory-src/node_modules/yaml");const c=y.parse(require("fs").readFileSync(".factory/factory.yml","utf8")).commands;console.log(c.install)')
           setup=$(node -e 'const y=require("./.factory-src/node_modules/yaml");const c=y.parse(require("fs").readFileSync(".factory/factory.yml","utf8")).commands;console.log(c.setup||"")')
@@ -89,7 +101,7 @@ jobs:
           engine=$(node -e 'const y=require("./.factory-src/node_modules/yaml");const c=y.parse(require("fs").readFileSync(".factory/factory.yml","utf8"));console.log(c.build?.engine||"bmad")')
           if [ "$engine" = "bmad" ]; then .factory-src/factory/scripts/bmad-install.sh; else echo "build.engine is $engine: BMAD not needed"; fi
       - name: Let the agent commit locally
-        if: inputs.agent == 'build'
+        if: inputs.agent == 'build' || inputs.agent == 'fix'
         run: |
           git config user.name "factory-agent"
           git config user.email "factory-agent@users.noreply.github.com"
@@ -128,7 +140,7 @@ jobs:
           node -e 'const l=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));const r=[].concat(l).reverse().find(e=>e.type==="result")||{};console.log("::error::Agent result:",String(r.result??r.subtype??"unknown").slice(0,500))' "$EXECUTION_FILE"
 
       - name: Collect changed files as a patch
-        if: inputs.agent == 'spec-writer' || inputs.agent == 'build'
+        if: env.WRITES == 'true'
         run: |
           start=$(cat "$RUN_DIR/start-sha" 2>/dev/null || git rev-parse HEAD)
           git add -A -- . ':(exclude).factory-src' ':(exclude).claude' ':(exclude)_bmad' ':(exclude)_bmad-output' ':(exclude)skills-lock.json'
@@ -136,16 +148,16 @@ jobs:
           git diff --cached --name-only "$start" > "$RUN_DIR/out/changed-files.txt"
           echo "Changed files:"; cat "$RUN_DIR/out/changed-files.txt"
       - name: Scope fence
-        if: inputs.agent == 'spec-writer' || inputs.agent == 'build'
+        if: env.WRITES == 'true'
         run: >
-          node "$CLI" check-patch --mode "${{ inputs.agent == 'build' && 'build' || 'spec' }}"
+          node "$CLI" check-patch --mode "${{ inputs.agent == 'spec-writer' && 'spec' || inputs.agent }}"
           --files "$RUN_DIR/out/changed-files.txt" --issue "${{ inputs.issue }}" --slug "${{ inputs.slug }}"
 
       - name: Upload the stage record
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: factory-${{ inputs.agent }}
+          name: factory-${{ inputs.agent }}${{ inputs.artifact_suffix }}
           path: |
             ${{ env.RUN_DIR }}/out/
             ${{ env.RUN_DIR }}/tool-log.jsonl

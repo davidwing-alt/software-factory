@@ -1,0 +1,21 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["summary", "findings"],
+  "properties": {
+    "summary": { "type": "string", "maxLength": 800 },
+    "findings": {
+      "type": "array", "maxItems": 20,
+      "items": { "type": "object", "additionalProperties": false, "required": ["severity", "confidence", "category", "file", "line", "title", "detail", "fix"],
+        "properties": {
+          "severity": { "enum": ["high", "medium", "low"] },
+          "confidence": { "type": "integer", "minimum": 0, "maximum": 100 },
+          "category": { "enum": ["xss", "injection", "auth", "secrets", "data-exposure", "dependency", "unsafe-api", "other"] },
+          "file": { "type": "string" },
+          "line": { "type": "integer", "minimum": 0 },
+          "title": { "type": "string", "maxLength": 160 },
+          "detail": { "type": "string", "maxLength": 800, "description": "the exploit path: who controls the input and what they can do" },
+          "fix": { "type": "string", "maxLength": 500 } } }
+    }
+  }
+}

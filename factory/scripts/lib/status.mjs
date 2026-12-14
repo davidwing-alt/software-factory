@@ -28,7 +28,8 @@ export function renderStatus(state, { current } = {}) {
   lines.push("| Stage | Result | Started | Finished | Took | Cost | Run |", "| --- | --- | --- | --- | --- | --- | --- |");
   for (const r of state.rows) {
     const name = STAGES.find(s => s.id === r.stage)?.name ?? r.stage;
-    lines.push(`| ${cell(name)} | ${cell(r.result ?? "running")} | ${fmtTime(r.started)} | ${fmtTime(r.finished)} | ${dur(r.started, r.finished)} | ${r.cost != null ? "$" + Number(r.cost).toFixed(2) : ""} | ${r.run_url ? `[logs](${r.run_url})` : ""} |`);
+    const result = r.result === "running" && r.stage === "spec-review" ? "waiting for approval" : r.result ?? "running";
+    lines.push(`| ${cell(name)} | ${cell(result)} | ${fmtTime(r.started)} | ${fmtTime(r.finished)} | ${dur(r.started, r.finished)} | ${r.cost != null ? "$" + Number(r.cost).toFixed(2) : ""} | ${r.run_url ? `[logs](${r.run_url})` : ""} |`);
   }
   const extra = [];
   if (state.branch) extra.push(`Branch: \`${state.branch}\``);

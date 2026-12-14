@@ -1,0 +1,22 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["ac_map", "checks", "notes"],
+  "properties": {
+    "ac_map": {
+      "type": "array", "maxItems": 30,
+      "items": { "type": "object", "additionalProperties": false, "required": ["ac", "tests", "passed"],
+        "properties": {
+          "ac": { "type": "string", "pattern": "^AC-[0-9]+$" },
+          "tests": { "type": "array", "maxItems": 10, "items": { "type": "object", "additionalProperties": false, "required": ["file", "title"],
+            "properties": { "file": { "type": "string" }, "title": { "type": "string", "maxLength": 200 } } } },
+          "passed": { "type": "boolean" } } }
+    },
+    "checks": {
+      "type": "array", "maxItems": 10,
+      "items": { "type": "object", "additionalProperties": false, "required": ["command", "passed"],
+        "properties": { "command": { "type": "string" }, "passed": { "type": "boolean" } } }
+    },
+    "notes": { "type": "string", "maxLength": 1500, "description": "what was tested, anything that could not be, and suspected bugs found while testing" }
+  }
+}

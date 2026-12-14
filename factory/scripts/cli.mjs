@@ -2,6 +2,7 @@
 // The factory's orchestration steps, called by the workflows: node factory/scripts/cli.mjs <command> [--flag value]
 // Every decision about what happens next is made here or in the workflow YAML, never by an agent.
 import { readFileSync, writeFileSync, mkdirSync, existsSync, appendFileSync, copyFileSync } from "node:fs";
+import { execFileSync, spawnSync } from "node:child_process";
 import { join, resolve, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { loadConfig } from "./lib/config.mjs";
@@ -12,6 +13,8 @@ import { validate } from "./lib/schema.mjs";
 import { STAGES, FLAG_LABELS, ENTRY_POINTS, stageLabel } from "./lib/stages.mjs";
 import { loadStatus, saveStatus, recordStage } from "./lib/status.mjs";
 import { github } from "./lib/github.mjs";
+import { matchesAny } from "./lib/glob.mjs";
+import { selectChecks, conformance, decide, renderFindings } from "./lib/quality.mjs";
 
 const FACTORY = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const env = process.env;
@@ -35,6 +38,28 @@ const config = () => loadConfig(readFileSync(join(TARGET, ".factory/factory.yml"
 const specDir = (issue, slug) => `specs/${issue}-${slug}`;
 const planPath = (issue, slug) => `${specDir(issue, slug)}/plan-${slug}.md`;
 const fail = msg => { console.error(`::error::${msg}`); process.exit(1); };
+const git = (...a) => execFileSync("git", a, { cwd: TARGET, encoding: "utf8" }).trim();
+// The default branch as the agents and checks compare against it (the checkout fetches full history).
+const baseRef = () => `origin/${env.DEFAULT_BRANCH || "main"}`;
+const changedFiles = () => git("diff", "--name-only", `${baseRef()}...HEAD`).split("\n").filter(Boolean);
+// The plan's acceptance criteria, for conformance and alignment checks.
+const planAcs = (issue, slug) => parsePlan(readFileSync(join(TARGET, planPath(issue, slug)), "utf8")).acs;
+
+// The scope fence for a patch: every changed path must be allowed for this kind of change.
+function scopeCheck(mode, changed, issue, slug) {
+  const cfg = config();
+  const plan = planPath(issue, slug);
+  let allowed;
+  if (mode === "spec") allowed = [plan];
+  else if (mode === "qa") allowed = [...cfg.paths.tests];
+  else if (mode === "build" || mode === "fix") allowed = [plan, ...planScope(readFileSync(join(TARGET, plan), "utf8")), ...cfg.paths.tests];
+  else fail("--mode must be spec, build, fix or qa");
+  if (!changed.length && mode !== "qa" && mode !== "fix") fail(`The ${mode} agent changed no files.`);
+  if (mode === "build" && changed.length > cfg.sizing.max_files_changed + cfg.paths.tests.length + 1) fail(`The build changed ${changed.length} files, over the limit.`);
+  const res = checkScope(changed, { allowed, protectedPaths: cfg.paths.protected });
+  if (!res.ok) fail(`Scope fence: ${res.violations.map(v => `${v.path} (${v.reason})`).join("; ")}`);
+  console.log(`scope ok (${mode}): ${changed.join(", ") || "no files"}`);
+}
 
 async function moveLabel(gh, issue, to, { clearBlocked = true } = {}) {
   const labels = (await gh.get(`/{repo}/issues/${issue}`)).labels.map(l => l.name);
@@ -130,9 +155,9 @@ const commands = {
     writeJson(join(RUN_DIR, "request.json"), { issue: issueNo, url: issue.html_url, author, ...parsed.request, clarifications });
     writeJson(join(RUN_DIR, "open-issues.json"), open);
 
-    const entry = { triage: "triage", analysis: "analysis", spec: "spec", build: "spec-review", pr: "pr-ready" }[from];
+    const entry = { triage: "triage", analysis: "analysis", spec: "spec", build: "spec-review", qa: "qa", pr: "pr-ready" }[from];
     await moveLabel(gh, issueNo, entry);
-    await updateStatus(gh, issueNo, { current: entry, set: { blocked: null } });
+    await updateStatus(gh, issueNo, { ...(from === "triage" ? { stage: "triage", result: "running" } : {}), current: entry, set: { blocked: null } });
     out("proceed", "true");
     out("issue", String(issueNo));
     out("from_stage", from);
@@ -182,7 +207,7 @@ const commands = {
     copyFileSync(join(FACTORY, "templates/bmad-plan-template.md"), join(RUN_DIR, "plan-template.md"));
     if (slug) {
       const dir = join(TARGET, specDir(issue, slug), "factory");
-      for (const f of ["request.json", "triage.json", "context.json", "build.json"]) if (existsSync(join(dir, f))) copyFileSync(join(dir, f), join(RUN_DIR, f));
+      for (const f of ["request.json", "triage.json", "context.json", "build.json", "quality.json"]) if (existsSync(join(dir, f))) copyFileSync(join(dir, f), join(RUN_DIR, f));
     }
     console.log(`inputs ready in ${RUN_DIR}`);
   },
@@ -202,14 +227,22 @@ const commands = {
       build: { prompt: cfg.build.engine === "plain" ? "build-plain" : "build", schema: "build",
         tools: "Read,Glob,Grep,Edit,Write,MultiEdit,Bash,Skill,Task,Agent,TodoWrite", turns: cfg.limits.build_max_turns,
         write: [plan, ...(planMd ? planScope(planMd) : []), ...cfg.paths.tests] },
+      qa: { prompt: "qa", schema: "qa", tools: "Read,Glob,Grep,Edit,Write,MultiEdit,Bash,TodoWrite", turns: 50, write: [...cfg.paths.tests] },
+      "code-review": { prompt: "code-review", schema: "code-review", tools: "Read,Glob,Grep,Bash,Skill,Task,Agent", turns: 40, write: [], readOnly: true },
+      "security-review": { prompt: "security-review", schema: "security-review", tools: "Read,Glob,Grep,Bash,Skill,Task,Agent", turns: 30, write: [], readOnly: true },
+      fix: { prompt: "fix", schema: "build", tools: "Read,Glob,Grep,Edit,Write,MultiEdit,Bash,TodoWrite", turns: Math.ceil(cfg.limits.build_max_turns / 2),
+        write: [plan, ...(planMd ? planScope(planMd) : []), ...cfg.paths.tests] },
       pr: { prompt: "pr", schema: "pr", tools: "Read,Glob,Grep", turns: 10, write: [] },
     }[agent];
     if (!A) fail(`Unknown agent ${agent}`);
     const risk = planMd ? parsePlan(planMd).frontmatter?.risk : null;
     const vars = { issue, slug, run_dir: RUN_DIR, plan_path: plan, base_sha: flags["base-sha"] ?? "", today: new Date().toISOString().slice(0, 10),
-      max_files: String(cfg.sizing.max_files_changed), bash_allow: bashAllow.map(c => `\`${c}\``).join(", "), review: risk === "low" ? "quick" : "thorough" };
+      max_files: String(cfg.sizing.max_files_changed), bash_allow: bashAllow.map(c => `\`${c}\``).join(", "), review: risk === "low" ? "quick" : "thorough",
+      base_ref: baseRef(), test_paths: cfg.paths.tests.map(t => `\`${t}\``).join(", "), checks: "" };
+    if (agent === "qa") vars.checks = selectChecks(changedFiles(), cfg, { issue }).commands.map(c => `\`${c.command}\``).join(", ");
     const prompt = readFileSync(join(FACTORY, "agents", `${A.prompt}.md`), "utf8").replace(/\{\{(\w+)\}\}/g, (_, k) => vars[k] ?? "");
-    const guard = { root: TARGET, write_allow: A.write, protected: cfg.paths.protected, bash_allow: bashAllow, audit_log: join(RUN_DIR, "tool-log.jsonl") };
+    // Reviewers may only read: no repo commands, just the guard's built-in read-only git and shell commands.
+    const guard = { root: TARGET, write_allow: A.write, protected: cfg.paths.protected, bash_allow: A.readOnly ? [] : bashAllow, audit_log: join(RUN_DIR, "tool-log.jsonl") };
     const guardPath = join(RUN_DIR, "guard.json");
     writeJson(guardPath, guard);
     const hook = mode => ({ type: "command", command: `node '${join(FACTORY, "hooks/guard.mjs")}' ${mode} '${guardPath}'`, timeout: 30 });
@@ -239,7 +272,8 @@ const commands = {
     if (!raw.trim()) fail(`The ${flags.agent} agent returned no structured output.`);
     let data;
     try { data = JSON.parse(raw); } catch { fail(`The ${flags.agent} agent's output is not JSON.`); }
-    const v = validate(readJson(join(FACTORY, "schemas", `${flags.schema ?? flags.agent}.schema.json`)), data);
+    const schemaName = flags.schema ?? { fix: "build" }[flags.agent] ?? flags.agent;
+    const v = validate(readJson(join(FACTORY, "schemas", `${schemaName}.schema.json`)), data);
     if (!v.ok) fail(`The ${flags.agent} agent's output does not match its schema: ${v.errors.join("; ")}`);
     writeJson(join(RUN_DIR, "out", `${flags.agent === "analyst" ? "context" : flags.agent}.json`), data);
     let cost = null, turns = null;
@@ -256,20 +290,105 @@ const commands = {
 
   // The scope fence on the agent's patch: every changed path must be allowed for this stage.
   async "check-patch"() {
+    const changed = readFileSync(flags.files, "utf8").split("\n").map(x => x.trim()).filter(Boolean);
+    scopeCheck(flags.mode, changed, flags.issue, flags.slug);
+  },
+
+  // Applies an agent's patch on a fresh runner and re-checks it: scope fence, spec lock and the agent's own verdict.
+  // Leaves the change staged for push.sh.
+  async "apply-change"() {
+    const gh = github();
+    const issue = Number(flags.issue), slug = flags.slug, mode = flags.mode, dir = flags.dir;
+    const patch = join(dir, "out/changes.patch");
+    if (existsSync(patch) && readFileSync(patch, "utf8").trim()) git("apply", "--index", patch);
+    const changed = git("diff", "--cached", "--name-only").split("\n").filter(Boolean);
+    scopeCheck(mode, changed, issue, slug);
+    const { state } = await loadStatus(gh, issue);
+    const locked = flags.locked || state.spec_hash;
+    if (mode !== "qa" && locked) {
+      const now = specHash(readFileSync(join(TARGET, planPath(issue, slug)), "utf8"));
+      if (now !== locked) fail(`Spec lock broken: the ${mode} agent changed the approved parts of the plan (${locked.slice(0, 12)} → ${now.slice(0, 12)}).`);
+    }
+    if (mode === "build" || mode === "fix") {
+      const r = readJson(join(dir, "out", `${mode}.json`));
+      if (r.status !== "built") fail(`The ${mode} agent stopped: ${r.blocking_condition || "no reason given"}`);
+      if (mode === "build") { copyFileSync(join(dir, "out/build.json"), join(TARGET, specDir(issue, slug), "factory/build.json")); git("add", join(specDir(issue, slug), "factory/build.json")); }
+    }
+    if (mode === "qa") { copyFileSync(join(dir, "out/qa.json"), join(TARGET, specDir(issue, slug), "factory/qa.json")); git("add", join(specDir(issue, slug), "factory/qa.json")); }
+  },
+
+  // The deterministic half of QA: runs the right-sized checks for what the change touches, checks that every
+  // acceptance criterion has a tagged test, and records the dependency review. Never fails the job for a red check:
+  // the result goes to "decide", which sends it to the fix loop.
+  async verify() {
     const cfg = config();
-    const changed = readFileSync(flags.files, "utf8").split("\n").map(s => s.trim()).filter(Boolean);
-    const issue = flags.issue, slug = flags.slug, plan = planPath(issue, slug);
-    let allowed;
-    if (flags.mode === "spec") allowed = [plan];
-    else if (flags.mode === "build") {
-      const md = readFileSync(join(TARGET, plan), "utf8");
-      allowed = [plan, ...planScope(md), ...cfg.paths.tests];
-    } else fail("--mode must be spec or build");
-    const res = checkScope(changed, { allowed, protectedPaths: cfg.paths.protected });
-    if (!changed.length) fail(`The ${flags.mode} agent changed no files.`);
-    if (flags.mode === "build" && changed.length > cfg.sizing.max_files_changed + cfg.paths.tests.length + 1) fail(`The build changed ${changed.length} files, over the limit.`);
-    if (!res.ok) fail(`Scope fence: ${res.violations.map(v => `${v.path} (${v.reason})`).join("; ")}`);
-    console.log(`scope ok: ${changed.join(", ")}`);
+    const issue = Number(flags.issue), slug = flags.slug;
+    const changed = changedFiles();
+    const sel = selectChecks(changed, cfg, { issue });
+    console.log(`Changed: ${changed.join(", ")}\nChecks: ${sel.commands.map(c => c.key).join(", ")}`);
+    const checks = [];
+    for (const c of sel.commands) {
+      console.log(`::group::${c.command}`);
+      const t0 = Date.now();
+      const r = spawnSync("bash", ["-c", c.command], { cwd: TARGET, encoding: "utf8", maxBuffer: 64 * 1024 * 1024, env: { ...env, CI: "true" } });
+      const output = `${r.stdout ?? ""}${r.stderr ?? ""}`;
+      console.log(output.slice(-20000));
+      console.log("::endgroup::");
+      const passed = r.status === 0;
+      checks.push({ key: c.key, command: c.command, passed, seconds: Math.round((Date.now() - t0) / 1000), ...(passed ? {} : { tail: output.split("\n").slice(-40).join("\n").slice(-3000) }) });
+      if (!passed) console.log(`::error::${c.command} failed`);
+    }
+    const tests = git("ls-files").split("\n").filter(f => matchesAny(f, cfg.paths.tests));
+    const sources = Object.fromEntries(tests.map(f => [f, readFileSync(join(TARGET, f), "utf8")]));
+    const conf = conformance(planAcs(issue, slug), sources, issue);
+    if (!conf.ok) console.log(`::error::No tagged test for ${conf.missing.join(", ")}`);
+    const verify = { changed, checks, conformance: conf, dependency_review: env.DEP_REVIEW || "skipped" };
+    writeJson(join(RUN_DIR, "out/verify.json"), verify);
+    const passed = checks.every(c => c.passed) && conf.ok && verify.dependency_review !== "failure";
+    out("passed", String(passed));
+  },
+
+  // Turns one quality pass into a verdict (pass, fix or blocked), records it on the branch and the PR, and moves the
+  // issue on. Needs the verify output and, when verify passed, both reviews.
+  async decide() {
+    const gh = github();
+    const issue = Number(flags.issue), slug = flags.slug, pass = Number(flags.pass ?? 0);
+    const o = f => (existsSync(join(RUN_DIR, "out", f)) ? readJson(join(RUN_DIR, "out", f)) : null);
+    const verify = o("verify.json"), code = o("code-review.json"), security = o("security-review.json"), qa = o("qa.json");
+    if (!verify) fail("No verify result.");
+    const verified = verify.checks.every(c => c.passed) && verify.conformance.ok && verify.dependency_review !== "failure";
+    if (verified && (!code || !security)) fail("The checks passed but a review result is missing.");
+    const q = { ...decide({ verify, code, security, pass, maxPass: Number(flags["max-pass"] ?? 2) }), checks: verify.checks.map(({ tail, ...c }) => c),
+      conformance: verify.conformance.map, ac_map: qa?.ac_map ?? null, code_summary: code?.summary ?? null, security_summary: security?.summary ?? null };
+    writeJson(join(TARGET, specDir(issue, slug), "factory/quality.json"), q);
+    git("add", join(specDir(issue, slug), "factory/quality.json"));
+    writeFileSync(join(RUN_DIR, "review-comment.md"), renderFindings(q, { runUrl: RUN_URL }));
+
+    const failedChecks = verify.checks.filter(c => !c.passed).length;
+    const qaResult = verified ? `${verify.checks.length} checks passed` : `${failedChecks} of ${verify.checks.length} checks failed${verify.conformance.ok ? "" : `; no test for ${verify.conformance.missing.join(", ")}`}`;
+    const cost = ["qa", "code-review", "security-review"].map(k => Number(flags[`cost-${k}`] || 0)).reduce((a, b) => a + b, 0);
+    await updateStatus(gh, issue, { stage: "qa", result: qaResult });
+    if (verified) await updateStatus(gh, issue, { stage: "review", result: `${q.blocking.length} blocking, ${q.medium.length} for the reviewer, ${q.low.length} minor`, cost: cost || undefined });
+    const next = { pass: "pr-ready", fix: "fixing", blocked: null }[q.verdict];
+    if (q.verdict === "fix") await updateStatus(gh, issue, { stage: "fixing", result: "running", current: "fixing" });
+    if (next) await moveLabel(gh, issue, next);
+    if (q.verdict === "blocked") {
+      flags.reason = `Quality pass ${pass + 1} still has ${q.blocking.length} blocking finding(s) after ${pass} fix pass(es): ${q.blocking.slice(0, 3).map(b => b.title).join("; ")}`;
+      await commands.block();
+    }
+    out("verdict", q.verdict);
+    console.log(`Quality pass ${pass + 1}: ${q.verdict} (${q.blocking.length} blocking)`);
+  },
+
+  // Posts or updates the review summary on the feature PR (needs a token with pull-request write).
+  async "review-comment"() {
+    const gh = github();
+    const issue = Number(flags.issue);
+    const { state } = await loadStatus(gh, issue);
+    if (!state.pr) { console.log("::warning::No PR recorded; skipping the review comment."); return; }
+    const body = readFileSync(join(RUN_DIR, "review-comment.md"), "utf8");
+    await gh.post(`/{repo}/issues/${state.pr}/comments`, { body });
+    console.log(`Review summary posted on #${state.pr}`);
   },
 
   // Deterministic plan checks and the spec lock. A draft plan with questions goes back to the submitter.
@@ -310,6 +429,7 @@ const commands = {
     if (approver && !cfg.gates.spec_approvers.includes(approver)) fail(`@${approver} approved the deployment but is not on spec_approvers in factory.yml.`);
     await updateStatus(gh, issue, { stage: "spec-review", result: approver ? `approved by @${approver}` : "approved", current: "build",
       set: { spec_hash: now, approved_by: approver, approved_at: at } });
+    await updateStatus(gh, issue, { stage: "build", result: "running", current: "build" });
     await moveLabel(gh, issue, "build");
     console.log(`spec lock ${now}`);
   },
@@ -321,6 +441,7 @@ const commands = {
     const set = {};
     if (flags.branch) set.branch = flags.branch;
     if (flags.pr) set.pr = Number(flags.pr);
+    if (flags["spec-hash"]) set.spec_hash = flags["spec-hash"];
     await updateStatus(gh, issue, { stage: flags.stage, result: flags.result, cost: flags.cost ? Number(flags.cost) : undefined, current: flags.next ?? flags.stage, set });
     if (flags.next) await moveLabel(gh, issue, flags.next);
   },
@@ -348,6 +469,8 @@ const commands = {
     const p = parsePlan(md);
     const { state } = await loadStatus(gh, issue);
     const build = existsSync(join(RUN_DIR, "build.json")) ? readJson(join(RUN_DIR, "build.json")) : null;
+    const qPath = join(TARGET, specDir(issue, slug), "factory/quality.json");
+    const quality = existsSync(qPath) ? readJson(qPath) : null;
     const body = [
       `Closes #${issue}`, "", pr.summary, "", "### Changes", ...pr.changes.map(c => `- ${c}`), "",
       "### Acceptance criteria", ...p.acs.map(a => `- **${a.id}:** ${a.text}`), "",
@@ -357,8 +480,14 @@ const commands = {
       `- Spec: [\`${plan}\`](../blob/${state.branch ?? `factory/${issue}-${slug}`}/${plan}) · lock \`${(state.spec_hash ?? specHash(md)).slice(0, 12)}\``,
       `- Spec approved by: ${state.approved_by ? `@${state.approved_by}` : "Gate 1 (see the run)"}`,
       ...(build ? [`- Build: ${build.status}, ${build.tasks_done}/${build.tasks_total} tasks; checks: ${build.checks.map(c => `\`${c.command}\` ${c.passed ? "passed" : "failed"}`).join(", ") || "none recorded"}`] : []),
+      ...(quality ? [`- Quality: ${quality.checks.map(c => `\`${c.command}\` ${c.passed ? "passed" : "failed"}`).join(", ")}; passed on pass ${quality.pass + 1}`] : []),
       `- Stage history and costs: see the status comment on #${issue}`, "",
-      "> [!NOTE]", "> Written by the software factory. QA, code review and security review agents arrive in Phase 2; until then, review the diff in full.",
+      ...(quality ? [
+        "### Acceptance criteria → tests",
+        ...quality.conformance.map(m => `- **${m.ac}:** ${m.files.map(f => `\`${f}\``).join(", ") || "⚠️ no test"}`), "",
+        ...(quality.medium.length ? ["### Review findings for you to judge", ...quality.medium.map(f => `- **${f.source} ${f.severity}** ${f.file ? `\`${f.file}${f.line ? `:${f.line}` : ""}\` ` : ""}${f.title}${f.detail ? ` — ${f.detail}` : ""}`), ""] : []),
+        "> [!NOTE]", `> Written by the software factory. Checks, an acceptance-criteria test map, a code review and a security review all passed before this PR was marked ready. Agent reviews advise; you decide.`,
+      ] : ["> [!NOTE]", "> Written by the software factory. No quality record was found for this branch; review the diff in full."]),
     ].join("\n");
     writeFileSync(join(RUN_DIR, "pr-body.md"), body);
     out("title", `${pr.title} (#${issue})`);
