@@ -65,8 +65,8 @@ jobs:
       - name: Install factory scripts
         run: npm ci --prefix .factory-src --omit=dev --no-audit --no-fund
 
-      - name: Request from intake
-        if: inputs.agent == 'triage'
+      - name: Request (and any review feedback) from intake
+        if: inputs.agent == 'triage' || inputs.agent == 'fix'
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: factory-intake
@@ -109,6 +109,8 @@ jobs:
 
       - name: Prompt, guard and arguments
         id: setup
+        env:
+          GH_TOKEN: ${{ github.token }}   # reads the spend so far from the status comment, for the run's budget
         run: >
           node "$CLI" agent-setup --agent "${{ inputs.agent }}" --issue "${{ inputs.issue }}" --slug "${{ inputs.slug }}"
           --base-sha "${{ inputs.base_sha }}" --model "${{ inputs.model }}"

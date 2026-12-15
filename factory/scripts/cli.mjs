@@ -15,6 +15,7 @@ import { loadStatus, saveStatus, recordStage } from "./lib/status.mjs";
 import { github } from "./lib/github.mjs";
 import { matchesAny } from "./lib/glob.mjs";
 import { selectChecks, conformance, decide, renderFindings } from "./lib/quality.mjs";
+import { reentryCheck, runBudget, spentOn, monthSpend, prScope, specLock, humanApproval, sweep, FACTORY_BRANCH, AFTER_GATE_1 } from "./lib/guards.mjs";
 
 const FACTORY = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const env = process.env;
@@ -72,8 +73,27 @@ async function updateStatus(gh, issue, { stage, result, cost, current, set = {} 
   const s = await loadStatus(gh, issue);
   if (stage) recordStage(s.state, { stage, result, cost, run_url: RUN_URL });
   Object.assign(s.state, set);
+  // The feature budget: checked whenever a cost is recorded. Going over stops the run (the job fails, and the
+  // "mark blocked" job shows why) unless a person added factory:budget-ok.
+  let over = false;
+  if (cost != null && Number(cost) > 0) {
+    const budget = config().limits.feature_budget_usd, spent = spentOn(s.state.rows);
+    if (spent > budget) {
+      const labels = (await gh.get(`/{repo}/issues/${issue}`)).labels.map(l => l.name);
+      if (!labels.includes("factory:budget-ok")) { over = true; s.state.over_budget = `$${spent.toFixed(2)} spent of a $${budget} feature budget`; }
+    }
+  }
   await saveStatus(gh, issue, s, current);
+  if (over) fail(`Over budget: ${s.state.over_budget}. Raise limits.feature_budget_usd in .factory/factory.yml, or add the factory:budget-ok label, then restart.`);
   return s.state;
+}
+
+// The plan file as it is on a branch, read through the API (intake runs on the default branch).
+async function planOnBranch(gh, issue, slug, branch) {
+  try {
+    const f = await gh.get(`/{repo}/contents/${planPath(issue, slug)}?ref=${encodeURIComponent(branch)}`);
+    return Buffer.from(f.content, "base64").toString("utf8");
+  } catch { return ""; }
 }
 
 const commands = {
@@ -92,13 +112,15 @@ const commands = {
     await commands.labels();
     const cfg = config();
     const event = env.GITHUB_EVENT_PATH && existsSync(env.GITHUB_EVENT_PATH) ? readJson(env.GITHUB_EVENT_PATH) : {};
-    const issueNo = Number(flags.issue || env.ISSUE || event.issue?.number);
+    const evName = env.EVENT_NAME || env.GITHUB_EVENT_NAME;
+    // Gate 2 "Request changes" on a factory PR: the issue number comes from the branch name.
+    const reviewBranch = evName === "pull_request_review" ? FACTORY_BRANCH.exec(event.pull_request?.head?.ref ?? "") : null;
+    const issueNo = Number(flags.issue || env.ISSUE || event.issue?.number || reviewBranch?.[1]);
     const stop = reason => { console.log(`No run: ${reason}`); out("proceed", "false"); out("reason", reason); };
     if (!issueNo) return stop("no issue number");
     const issue = await gh.get(`/{repo}/issues/${issueNo}`);
     const labels = issue.labels.map(l => l.name);
     const stageNow = labels.find(l => l.startsWith("stage:"));
-    const evName = env.EVENT_NAME || env.GITHUB_EVENT_NAME;
     const author = issue.user.login;
     let from = flags["from-stage"] || env.FROM_STAGE || "triage";
     if (issue.state !== "open") return stop("the issue is closed");
@@ -119,7 +141,20 @@ const commands = {
       const actor = env.ACTOR || env.GITHUB_ACTOR;
       if (![...cfg.gates.submitters, ...cfg.gates.spec_approvers].includes(actor)) return stop(`@${actor} may not restart factory runs`);
       if (!labels.includes("factory")) return stop("the issue is not a factory issue");
-      if (!ENTRY_POINTS.includes(from)) fail(`from_stage must be one of ${ENTRY_POINTS.join(", ")}`);
+      if (!ENTRY_POINTS.includes(from) || from === "review") fail(`from_stage must be one of ${ENTRY_POINTS.filter(e => e !== "review").join(", ")}`);
+    } else if (evName === "pull_request_review") {
+      const review = event.review ?? {}, pr = event.pull_request ?? {};
+      if (String(review.state).toLowerCase() !== "changes_requested") return stop("the review does not request changes");
+      if (!reviewBranch) return stop("not a factory branch");
+      if (pr.head?.repo?.full_name !== pr.base?.repo?.full_name) return stop("the PR comes from a fork");
+      if (!cfg.gates.code_owners.includes(review.user?.login)) return stop(`@${review.user?.login} is not a code owner`);
+      if (!labels.includes("factory")) return stop("the issue is not a factory issue");
+      from = "review";
+      // The reviewer's words go to the fix agent as data. Inline comments need pull-request read; the summary is in the event.
+      let inline = [];
+      try { inline = (await gh.paginate(`/{repo}/pulls/${pr.number}/reviews/${review.id}/comments`)).map(c => ({ file: c.path, line: c.line ?? c.original_line ?? null, text: c.body })); }
+      catch (e) { console.log(`::warning::Could not read the review's inline comments (${e.message}); using its summary only.`); }
+      writeJson(join(RUN_DIR, "feedback.json"), { pr: pr.number, reviewer: review.user.login, at: review.submitted_at, summary: review.body ?? "", comments: inline });
     } else return stop(`event ${evName} does not start the factory`);
 
     // The request: the issue body plus, after a needs-info round, the submitter's replies.
@@ -144,20 +179,40 @@ const commands = {
     }
     // Restarting at build re-runs Gate 1 against the plan as it is on the branch now.
     if (from === "build") {
-      const f = await gh.get(`/{repo}/contents/${planPath(issueNo, slug)}?ref=${encodeURIComponent(branch)}`);
-      const md = Buffer.from(f.content, "base64").toString("utf8");
+      const md = await planOnBranch(gh, issueNo, slug, branch);
       const res = validatePlan(md, { issue: issueNo, maxFiles: cfg.sizing.max_files_changed });
       if (!res.ok) fail(`The plan on ${branch} is not ready:\n${res.errors.join("\n")}`);
       out("spec_hash", specHash(md));
+    }
+    const { state } = await loadStatus(gh, issueNo);
+    // Past Gate 1 only with a recorded approval of the plan as it is now.
+    if (AFTER_GATE_1.includes(from)) {
+      const why = reentryCheck({ from, state, planMd: await planOnBranch(gh, issueNo, slug, branch) });
+      if (why) fail(why);
+    }
+    // Budgets: this feature's, and this repo's for the month.
+    if (!labels.includes("factory:budget-ok")) {
+      const spent = spentOn(state.rows);
+      if (spent >= cfg.limits.feature_budget_usd) fail(`This feature has spent $${spent.toFixed(2)} of its $${cfg.limits.feature_budget_usd} budget. Raise limits.feature_budget_usd, or add the factory:budget-ok label, then restart.`);
+    }
+    if (cfg.limits.monthly_budget_usd) {
+      const month = new Date().toISOString().slice(0, 7);
+      const recent = (await gh.paginate(`/{repo}/issues?state=all&labels=factory&since=${month}-01T00:00:00Z`)).filter(i => !i.pull_request);
+      const states = [];
+      for (const i of recent) states.push((await loadStatus(gh, i.number)).state);
+      const m = monthSpend(states, month);
+      if (m >= cfg.limits.monthly_budget_usd) fail(`The factory has spent $${m.toFixed(2)} in this repo this month, at or over the $${cfg.limits.monthly_budget_usd} monthly budget (limits.monthly_budget_usd).`);
+      console.log(`Monthly spend so far: $${m.toFixed(2)} of $${cfg.limits.monthly_budget_usd}`);
     }
     const repo = await gh.get("/{repo}");
     const base = await gh.get(`/{repo}/git/ref/heads/${repo.default_branch}`);
     writeJson(join(RUN_DIR, "request.json"), { issue: issueNo, url: issue.html_url, author, ...parsed.request, clarifications });
     writeJson(join(RUN_DIR, "open-issues.json"), open);
 
-    const entry = { triage: "triage", analysis: "analysis", spec: "spec", build: "spec-review", qa: "qa", pr: "pr-ready" }[from];
+    const entry = { triage: "triage", analysis: "analysis", spec: "spec", build: "spec-review", qa: "qa", pr: "pr-ready", review: "fixing" }[from];
     await moveLabel(gh, issueNo, entry);
-    await updateStatus(gh, issueNo, { ...(from === "triage" ? { stage: "triage", result: "running" } : {}), current: entry, set: { blocked: null } });
+    const first = { triage: { stage: "triage", result: "running" }, review: { stage: "fixing", result: "running" } }[from] ?? {};
+    await updateStatus(gh, issueNo, { ...first, current: entry, set: { blocked: null, over_budget: null } });
     out("proceed", "true");
     out("issue", String(issueNo));
     out("from_stage", from);
@@ -242,14 +297,18 @@ const commands = {
     if (agent === "qa") vars.checks = selectChecks(changedFiles(), cfg, { issue }).commands.map(c => `\`${c.command}\``).join(", ");
     const prompt = readFileSync(join(FACTORY, "agents", `${A.prompt}.md`), "utf8").replace(/\{\{(\w+)\}\}/g, (_, k) => vars[k] ?? "");
     // Reviewers may only read: no repo commands, just the guard's built-in read-only git and shell commands.
-    const guard = { root: TARGET, write_allow: A.write, protected: cfg.paths.protected, bash_allow: A.readOnly ? [] : bashAllow, audit_log: join(RUN_DIR, "tool-log.jsonl") };
+    const done = agent === "build" || agent === "qa" ? { agent, plan, issue: Number(issue), tests: cfg.paths.tests, max_refusals: 2 } : null;
+    const guard = { root: TARGET, run_dir: RUN_DIR, write_allow: A.write, protected: cfg.paths.protected, bash_allow: A.readOnly ? [] : bashAllow,
+      audit_log: join(RUN_DIR, "tool-log.jsonl"), format: A.write.length ? cfg.commands.format ?? null : null, done };
     const guardPath = join(RUN_DIR, "guard.json");
     writeJson(guardPath, guard);
     const hook = mode => ({ type: "command", command: `node '${join(FACTORY, "hooks/guard.mjs")}' ${mode} '${guardPath}'`, timeout: 30 });
     const settings = {
       hooks: {
-        PreToolUse: [{ matcher: "Edit|Write|MultiEdit|NotebookEdit", hooks: [hook("write")] }, { matcher: "Bash", hooks: [hook("bash")] }],
-        PostToolUse: [{ matcher: "*", hooks: [hook("audit")] }],
+        PreToolUse: [{ matcher: "Edit|Write|MultiEdit|NotebookEdit", hooks: [hook("write")] }, { matcher: "Bash", hooks: [hook("bash")] },
+          { matcher: "Read|Grep|Glob", hooks: [hook("read")] }],
+        PostToolUse: [{ matcher: "*", hooks: [hook("audit")] }, ...(guard.format ? [{ matcher: "Edit|Write|MultiEdit", hooks: [hook("format")] }] : [])],
+        ...(done ? { Stop: [{ hooks: [hook("stop")] }] } : {}),
       },
       permissions: { deny: ["WebFetch", "WebSearch"] },
     };
@@ -258,7 +317,13 @@ const commands = {
     const schema = JSON.stringify(readJson(join(FACTORY, "schemas", `${A.schema}.schema.json`)));
     const model = flags.model;
     if (!model) fail("No model ID. Set the FACTORY_MODEL_DEFAULT and FACTORY_MODEL_BUILD repository variables.");
-    const args = [`--model ${model}`, `--max-turns ${A.turns}`, "--permission-mode default", `--allowedTools "${A.tools}"`,
+    // A spend ceiling per run, never more than what is left of the feature's budget.
+    let rows = [];
+    if (env.GH_TOKEN) { try { rows = (await loadStatus(github(), issue)).state.rows; } catch (e) { console.log(`::warning::Could not read spend so far (${e.message}); using the per-run ceiling.`); } }
+    const budget = runBudget({ agent, rows, featureBudget: cfg.limits.feature_budget_usd, limits: cfg.limits.run_budget_usd });
+    if (budget.cap <= 0) fail(`No budget left for this feature ($${budget.spent.toFixed(2)} spent of $${cfg.limits.feature_budget_usd}).`);
+    console.log(`Spend ceiling for this run: $${budget.cap} ($${budget.spent.toFixed(2)} spent so far)`);
+    const args = [`--model ${model}`, `--max-turns ${A.turns}`, `--max-budget-usd ${budget.cap}`, "--permission-mode default", `--allowedTools "${A.tools}"`,
       "--disallowedTools \"WebFetch,WebSearch\"", `--add-dir "${RUN_DIR}"`, `--json-schema '${schema}'`].join("\n");
     writeFileSync(join(RUN_DIR, "prompt.md"), prompt);
     out("prompt", prompt);
@@ -426,11 +491,13 @@ const commands = {
     const issue = Number(flags.issue), plan = planPath(issue, flags.slug);
     const now = specHash(readFileSync(join(TARGET, plan), "utf8"));
     if (now !== flags.hash) fail(`The spec changed after it was submitted for approval (${flags.hash.slice(0, 12)} → ${now.slice(0, 12)}). Restart from the spec stage.`);
-    let approver = null, at = null;
+    // This job only runs once the environment's reviewer approved, so the approval time is now.
+    let approver = null;
+    const at = new Date().toISOString();
     try {
       const approvals = await gh.get(`/{repo}/actions/runs/${env.GITHUB_RUN_ID}/approvals`);
       const a = approvals.filter(x => x.state === "approved").at(-1);
-      approver = a?.user?.login ?? null; at = a ? new Date().toISOString() : null;
+      approver = a?.user?.login ?? null;
     } catch (e) { console.log(`::warning::Could not read the approval record: ${e.message}`); }
     const cfg = config();
     if (approver && !cfg.gates.spec_approvers.includes(approver)) fail(`@${approver} approved the deployment but is not on spec_approvers in factory.yml.`);
@@ -457,9 +524,9 @@ const commands = {
   async block() {
     const gh = github();
     const issue = Number(flags.issue);
-    const reason = flags.reason || "a factory step failed";
     await gh.post(`/{repo}/issues/${issue}/labels`, { labels: ["factory:blocked"] });
     const s = await loadStatus(gh, issue);
+    const reason = s.state.over_budget ? `Over budget (${s.state.over_budget}); raise limits.feature_budget_usd or add factory:budget-ok` : flags.reason || "a factory step failed";
     for (const r of s.state.rows) if (!r.finished) Object.assign(r, { result: "failed", finished: new Date().toISOString() });
     s.state.blocked = `${reason}. See the [run](${RUN_URL}). Fix the cause, then restart with the factory workflow's "Run workflow" button (issue ${issue}, the stage to restart from).`;
     await saveStatus(gh, issue, s, null);
@@ -499,6 +566,76 @@ const commands = {
     writeFileSync(join(RUN_DIR, "pr-body.md"), body);
     out("title", `${pr.title} (#${issue})`);
     out("body_file", join(RUN_DIR, "pr-body.md"));
+  },
+
+  // ── Merge-time checks (checks.yml), run on every PR and review. Plain status checks a ruleset can require. ────────
+  // Spec lock and scope on the whole PR: a factory branch must still carry the plan approved at Gate 1, and its diff
+  // may touch only what that plan names, tests and the factory's records. Other branches pass.
+  async "pr-check"() {
+    const gh = github();
+    const head = flags.head ?? "", m = FACTORY_BRANCH.exec(head);
+    if (!m) { console.log(`${head} is not a factory branch: nothing to check.`); return; }
+    const [, issue, slug] = m;
+    const cfg = config();
+    const md = existsSync(join(TARGET, planPath(issue, slug))) ? readFileSync(join(TARGET, planPath(issue, slug)), "utf8") : "";
+    const { state } = await loadStatus(gh, issue);
+    const lock = specLock({ planMd: md, state });
+    const changed = git("diff", "--name-only", `${baseRef()}...HEAD`).split("\n").filter(Boolean);
+    const scope = prScope({ changed, planMd: md, issue, slug, cfg });
+    const problems = [...(lock.ok ? [] : [`Spec lock: ${lock.reason}`]), ...scope.violations.map(v => `Scope: ${v.path} (${v.reason})`)];
+    const summary = [`### Factory PR check for #${issue}`, "", `- Spec lock: ${lock.ok ? `matches the Gate 1 approval (\`${state.spec_hash.slice(0, 12)}\`)` : `❌ ${lock.reason}`}`,
+      `- Scope: ${scope.ok ? `${changed.length} files, all within the plan` : `❌ ${scope.violations.length} file(s) outside the plan`}`, ...scope.violations.map(v => `  - \`${v.path}\` — ${v.reason}`)].join("\n");
+    if (env.GITHUB_STEP_SUMMARY) appendFileSync(env.GITHUB_STEP_SUMMARY, summary + "\n");
+    console.log(summary);
+    if (problems.length) fail(problems.join("; "));
+  },
+
+  // Human approval: the latest commit is approved by a code owner who is a person and did not write the PR.
+  async "approval-check"() {
+    const gh = github();
+    const pr = await gh.get(`/{repo}/pulls/${flags.pr}`);
+    const reviews = await gh.paginate(`/{repo}/pulls/${flags.pr}/reviews`);
+    const res = humanApproval({ reviews, headSha: pr.head.sha, author: pr.user.login, codeOwners: config().gates.code_owners });
+    const line = res.ok ? `Approved by @${res.approver} on ${pr.head.sha.slice(0, 7)}.` : res.reason;
+    if (env.GITHUB_STEP_SUMMARY) appendFileSync(env.GITHUB_STEP_SUMMARY, `### Human approval\n\n${res.ok ? "✅" : "❌"} ${line}\n`);
+    if (!res.ok) fail(`Human approval missing: ${line}`);
+    console.log(line);
+  },
+
+  // After a factory PR merges: stage:merged, the final status row, and the issue closed.
+  async "post-merge"() {
+    const gh = github();
+    const m = FACTORY_BRANCH.exec(flags.head ?? "");
+    if (!m) { console.log("Not a factory branch."); return; }
+    const issue = Number(m[1]);
+    const pr = await gh.get(`/{repo}/pulls/${flags.pr}`);
+    if (!pr.merged) { console.log(`#${flags.pr} was closed without merging.`); return; }
+    await updateStatus(gh, issue, { stage: "merged", result: `merged by @${pr.merged_by?.login ?? "unknown"} in #${pr.number}`, current: "merged", set: { blocked: null } });
+    await moveLabel(gh, issue, "merged");
+    const i = await gh.get(`/{repo}/issues/${issue}`);
+    if (i.state === "open") await gh.patch(`/{repo}/issues/${issue}`, { state: "closed", state_reason: "completed" });
+    console.log(`#${issue} merged in #${pr.number}`);
+  },
+
+  // The hourly sweep: features stuck in an automated stage, more than one stage label, and branches left behind.
+  async "guard-sweep"() {
+    const gh = github();
+    const cfg = config();
+    const all = (await gh.paginate("/{repo}/issues?state=all&labels=factory&per_page=100")).filter(i => !i.pull_request);
+    const issues = [];
+    for (const i of all.filter(x => x.state === "open")) issues.push({ number: i.number, labels: i.labels.map(l => l.name), state: (await loadStatus(gh, i.number)).state });
+    const branches = (await gh.get("/{repo}/git/matching-refs/heads/factory/")).map(r => r.ref.replace("refs/heads/", ""));
+    const openPrBranches = (await gh.paginate("/{repo}/pulls?state=open&per_page=100")).map(p => p.head.ref);
+    const findings = sweep({ issues, branches, closed: all.filter(x => x.state === "closed").map(x => x.number), openPrBranches, stuckHours: cfg.limits.stuck_hours ?? 3 });
+    for (const f of findings.filter(x => x.kind === "stuck")) { flags.issue = String(f.issue); flags.reason = `The hourly guard found it stuck: ${f.detail}`; await commands.block(); }
+    for (const f of findings.filter(x => x.kind === "labels")) {
+      const mark = "<!-- factory-guard labels -->";
+      if ((await gh.paginate(`/{repo}/issues/${f.issue}/comments`)).some(c => c.body?.startsWith(mark))) continue;
+      await gh.post(`/{repo}/issues/${f.issue}/comments`, { body: `${mark}\nFactory guard: this issue ${f.detail}. Remove the wrong one; the status comment shows the real stage.` });
+    }
+    const lines = findings.length ? findings.map(f => `- ${f.issue ? `#${f.issue}` : `\`${f.branch}\``}: ${f.detail}`) : ["- Nothing to report."];
+    if (env.GITHUB_STEP_SUMMARY) appendFileSync(env.GITHUB_STEP_SUMMARY, `### Factory guard\n\n${lines.join("\n")}\n`);
+    console.log(lines.join("\n"));
   },
 };
 

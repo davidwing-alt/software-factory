@@ -2,6 +2,7 @@
 import { isAbsolute, relative, resolve } from "node:path";
 import { matchesAny } from "./glob.mjs";
 import { ALWAYS_PROTECTED } from "./scope.mjs";
+import { isSensitivePath } from "./guards.mjs";
 
 export function checkWrite(filePath, cfg) {
   const root = cfg.root;
@@ -40,6 +41,7 @@ export function checkBash(command, cfg) {
   if (/\$\(|`|<\(|>\(/.test(cmd)) return "Command substitution is not allowed.";
   if (/&>|(^|[^0-9&])>{1,2}(?!&1)/.test(cmd.replace(/2>&1/g, ""))) return "Redirecting output to files is not allowed; use the Write tool inside your scope.";
   if (/\b(sudo|curl|wget|ssh|scp|nc|env|printenv|export|eval|source)\b/.test(cmd)) return "Network, environment and privilege commands are not allowed.";
+  if (cmd.split(/[\s"'=]+/).some(isSensitivePath)) return "That command touches a file that may hold credentials. Agents do not read it.";
   if (/\bgit\s+(push|remote|config|reset --hard|checkout|switch|rebase|merge(?!-base)|fetch|pull|clone)\b|\bgh\b|\brm\s+-[a-z]*r/.test(cmd)) return "That git, gh or delete command is not allowed. The workflow pushes and opens PRs, never the agent.";
   const segments = splitOutsideQuotes(cmd, ["&&", "||", ";", "&", "\n"]);
   for (const seg of segments) {

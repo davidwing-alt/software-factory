@@ -1,0 +1,103 @@
+# The factory's merge-time checks and housekeeping, called from a target repo's factory-checks.yml.
+#   spec lock and scope  every PR: a factory/* branch still carries the plan approved at Gate 1, and its whole diff stays
+#                        inside that plan (other branches pass)
+#   human approval       every PR and review: the latest commit is approved by a code owner who is a person (not a bot,
+#                        not the factory's App) and did not write the PR
+#   post-merge           a merged factory PR: stage:merged, the final status row, the issue closed
+#   sweep                hourly: features stuck in an automated stage, duplicate stage labels, leftover branches
+# Make the first two required status checks on the default branch's ruleset.
+name: factory-checks
+
+on:
+  workflow_call:
+    inputs:
+      factory_repo: { type: string, required: false, default: davidwing-alt/software-factory }
+      factory_ref: { type: string, required: false, default: main }
+
+permissions:
+  contents: read
+
+env:
+  CLI: .factory-src/factory/scripts/cli.mjs
+
+jobs:
+  spec-lock:
+    name: spec lock and scope
+    if: github.event_name == 'pull_request' && github.event.action != 'closed'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions: { contents: read, issues: read }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { ref: "${{ github.event.pull_request.head.sha }}", fetch-depth: 0, persist-credentials: false }
+      - &checkout-factory
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { repository: "${{ inputs.factory_repo }}", ref: "${{ inputs.factory_ref }}", path: .factory-src, persist-credentials: false }
+      - &node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with: { node-version: 22 }
+      - &deps
+        run: npm ci --prefix .factory-src --omit=dev --no-audit --no-fund
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          DEFAULT_BRANCH: ${{ github.event.pull_request.base.ref }}
+          HEAD_REF: ${{ github.event.pull_request.head.ref }}
+          SAME_REPO: ${{ github.event.pull_request.head.repo.full_name == github.repository }}
+        run: |
+          # A factory/* branch from a fork is not the factory's: check it as one anyway, so it fails closed.
+          [ "$SAME_REPO" = "true" ] || echo "::warning::PR from a fork."
+          node "$CLI" pr-check --head "$HEAD_REF"
+
+  human-approval:
+    name: human approval
+    if: >-
+      (github.event_name == 'pull_request' && github.event.action != 'closed') ||
+      github.event_name == 'pull_request_review'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions: { contents: read, pull-requests: read }
+    steps:
+      # Code owners come from the base branch's factory.yml, never from the PR's own copy.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { ref: "${{ github.event.pull_request.base.sha }}", persist-credentials: false }
+      - *checkout-factory
+      - *node
+      - *deps
+      - env: { GH_TOKEN: "${{ github.token }}" }
+        run: node "$CLI" approval-check --pr "${{ github.event.pull_request.number }}"
+
+  post-merge:
+    name: post-merge
+    if: >-
+      github.event_name == 'pull_request' && github.event.action == 'closed' && github.event.pull_request.merged &&
+      github.event.pull_request.head.repo.full_name == github.repository && startsWith(github.event.pull_request.head.ref, 'factory/')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions: { contents: read, issues: write, pull-requests: read }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - *checkout-factory
+      - *node
+      - *deps
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          HEAD_REF: ${{ github.event.pull_request.head.ref }}
+        run: node "$CLI" post-merge --pr "${{ github.event.pull_request.number }}" --head "$HEAD_REF"
+
+  sweep:
+    name: factory guard sweep
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions: { contents: read, issues: write, pull-requests: read }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - *checkout-factory
+      - *node
+      - *deps
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_DIR: ${{ runner.temp }}/factory-run
+        run: node "$CLI" guard-sweep

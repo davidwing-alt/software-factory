@@ -9,7 +9,9 @@ issue form ─► intake ─► triage ─► analysis ─► spec ─► [Gate 
         └─ blocking findings ─► fix pass (at most 2) ─► quality pass again ─► still failing: factory:blocked
 ```
 
-Every stage updates a status comment and a `stage:<name>` label on the issue. Phases 1 and 2 are built; the console and the remaining guardrails (Phase 3) come next.
+Every stage updates a status comment and a `stage:<name>` label on the issue. Phases 1 to 3 are built; the console (Phase 4) comes next.
+
+A code owner's **Request changes** on the ready PR sends the review back to a fix pass, then through the quality passes again.
 
 ## How it fits together
 
@@ -19,17 +21,25 @@ Every stage updates a status comment and a `stage:<name>` label on the issue. Ph
 | One quality pass / one fix pass | `.github/workflows/quality.yml`, `.github/workflows/fix.yml` |
 | Quality rules: right-sized checks, AC conformance, pass/fix/blocked | `factory/scripts/lib/quality.mjs` |
 | One agent run (reusable workflow) | `.github/workflows/run-agent.yml` |
+| Merge-time checks, post-merge and the hourly sweep (reusable workflow) | `.github/workflows/checks.yml` |
+| Guardrail rules (secrets, done-means-done, budgets, spec lock, human approval, sweep) | `factory/scripts/lib/guards.mjs` |
 | Agent prompts | `factory/agents/*.md` |
 | Agent output schemas | `factory/schemas/*.schema.json` |
 | Deterministic steps (intake, routing, gates, scope checks, PR body) | `factory/scripts/cli.mjs` |
-| Hook that fences writes and shell commands, and logs every tool call | `factory/hooks/guard.mjs` |
+| Hooks: write and read fences, shell allowlist, secrets scan, formatter, done-means-done, audit log | `factory/hooks/guard.mjs` |
 | BMAD install and plan template | `factory/scripts/bmad-install.sh`, `factory/templates/` |
 | Files a target repo adds | `templates/target/` |
 
 ### Guardrails
 
 - Agents have **no write token**. Their changes leave the runner as a patch. A fresh job re-checks the patch (scope fence, protected paths, spec lock) and pushes it as the factory's GitHub App.
-- The **guard hook** blocks writes outside each agent's allowed paths and any shell command not on the allowlist (no `git push`, `curl`, `gh`, redirects or subshells). Web tools are disabled.
+- The **guard hooks** run inside every agent:
+  - Writes outside the agent's allowed paths, and any write containing what looks like a credential, are refused.
+  - Credential files (`.env`, keys, `/proc/*/environ`) cannot be read.
+  - Shell commands must be on the allowlist (no `git push`, `curl`, `gh`, redirects or subshells). Web tools are disabled.
+  - If the repo sets `commands.format`, each written file is formatted, so style never depends on the model.
+  - **Done means done:** the build agent cannot stop with plan tasks unticked, and the QA agent cannot stop without a tagged test per acceptance criterion, unless it reports itself blocked. After two refusals the pipeline's own checks decide.
+- **Budgets:** each agent run has a spend ceiling (`--max-budget-usd`), never more than what is left of the feature's `feature_budget_usd`. A run that takes the feature over budget stops and blocks it; a person can add `factory:budget-ok` to let it continue. No run starts once the repo's `monthly_budget_usd` is spent.
 - Every agent returns **schema-validated JSON**; anything else fails the run.
 - **Gate 1** is a GitHub Environment (`factory-spec-approval`). The approved plan is hashed; if the plan changes after approval, the build is refused.
 - **Quality gates** run before a person sees the PR:
@@ -38,12 +48,17 @@ Every stage updates a status comment and a `stage:<name>` label on the issue. Ph
   - GitHub's dependency review fails on vulnerable dependencies.
   - The code reviewer runs Claude Code's `code-review` skill and checks each acceptance criterion against the code. The security reviewer runs the `security-review` skill. Both are read-only and grade findings (P0–P3, high/medium/low) with a confidence score.
   - Blocking (sent to a fix pass): a failed check, a missing AC test, a P0/P1 finding at 80%+ confidence, an unimplemented AC, or a high security finding. Medium findings are listed in the PR body for you; low ones stay in the review comment. After two fix passes that still fail, the feature is labelled `factory:blocked`.
-- **Gate 2** is the target repo's branch ruleset: the PR needs a code owner's approval and a green `check`.
+- **Restarts past Gate 1** (`qa`, `pr`, review) need a recorded Gate 1 approval of the plan as it is now.
+- **Gate 2** is the target repo's branch ruleset. Besides a code owner's approval and the repo's own CI, it requires two factory checks from `factory-checks.yml`:
+  - **spec lock and scope:** a `factory/*` branch still carries the plan approved at Gate 1, and its whole diff stays within that plan, its tests and the factory's records.
+  - **human approval:** the latest commit is approved by a code owner who is a person, not a bot or the factory's App, and who did not write the PR.
+- **Housekeeping:** after a factory PR merges, the issue moves to `stage:merged` and closes. An hourly sweep blocks features stuck in an automated stage, and reports duplicate stage labels and leftover branches.
+- The red-team suite (`tests/redteam.test.js`) tries each way around these controls: scope creep, editing `.github/`, self-approval, editing the spec after approval, skipping Gate 1, leaking secrets, leaving the sandbox, overspending and stopping early.
 - Models, turn limits and timeouts are pinned per agent. Model IDs live in repo variables, not in code.
 
 ## Onboard a target repo
 
-1. Copy `templates/target/` into the repo: the caller workflow, the issue form and `.factory/factory.yml`. Edit `factory.yml` for the repo's commands, protected paths and approvers.
+1. Copy `templates/target/` into the repo: the two caller workflows (`factory.yml`, `factory-checks.yml`), the issue form and `.factory/factory.yml`. Edit `factory.yml` for the repo's commands, protected paths and approvers.
 2. Install the factory GitHub App on the repo (see below).
 3. Add to the repo's **Settings → Secrets and variables → Actions**:
 
@@ -57,6 +72,7 @@ Every stage updates a status comment and a `stage:<name>` label on the issue. Ph
 
 4. Create the environment **`factory-spec-approval`** (Settings → Environments) with the spec approvers as required reviewers. For a solo pilot, leave **Prevent self-review** off.
 5. Labels are created by the pipeline on its first run.
+6. In the default branch's ruleset, require the status checks **checks / spec lock and scope** and **checks / human approval** (they appear after `factory-checks.yml` has run once). Add a second ruleset on `factory/**` that only the factory's App may create or update.
 
 ## The GitHub App
 

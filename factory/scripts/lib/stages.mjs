@@ -19,6 +19,7 @@ export const FLAG_LABELS = [
   { label: "factory", color: "5a76ff", description: "Handled by the software factory" },
   { label: "factory:submitted", color: "aae2e5", description: "Submitted to the software factory" },
   { label: "factory:blocked", color: "d73a4a", description: "Factory stopped; the reason is in the status comment" },
+  { label: "factory:budget-ok", color: "fbca04", description: "A person allowed this feature to go over its budget" },
 ];
 
 export const stageLabel = id => {
@@ -27,6 +28,7 @@ export const stageLabel = id => {
   return s.label;
 };
 
-// Stages a run can start from (workflow_dispatch from_stage). Gate 1 always runs before build.
+// Stages a run can start from (workflow_dispatch from_stage). Gate 1 always runs before build; qa and pr need a
+// recorded Gate 1 approval. "review" is not offered by hand: a code owner's "Request changes" on the PR starts it.
 // Indexes are used by pipeline.yml (start == N), so new entry points go at the end.
-export const ENTRY_POINTS = ["triage", "analysis", "spec", "build", "pr", "qa"];
+export const ENTRY_POINTS = ["triage", "analysis", "spec", "build", "pr", "qa", "review"];

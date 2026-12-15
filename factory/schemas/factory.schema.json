@@ -49,7 +49,9 @@
       "properties": {
         "feature_budget_usd": { "type": "number", "exclusiveMinimum": 0 },
         "monthly_budget_usd": { "type": "number", "exclusiveMinimum": 0 },
-        "build_max_turns": { "type": "integer", "minimum": 1 }
+        "build_max_turns": { "type": "integer", "minimum": 1 },
+        "run_budget_usd": { "type": "object", "description": "Per-run spend ceilings by agent, e.g. { build: 8 }", "additionalProperties": { "type": "number", "exclusiveMinimum": 0 } },
+        "stuck_hours": { "type": "number", "exclusiveMinimum": 0 }
       }
     }
   }

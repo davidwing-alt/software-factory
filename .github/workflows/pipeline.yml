@@ -8,6 +8,8 @@
 #                                          └still failing → factory:blocked                      ▼
 #                                                                               PR agent → ready PR (Gate 2)
 #
+# A code owner's "Request changes" on the ready PR starts a run at fix-1 with the review as feedback (start == 6),
+# then quality and the PR agent again. Restarts from qa or pr need a recorded Gate 1 approval (cli.mjs intake).
 # Actions has no loops, so the fix loop is unrolled to two passes.
 name: factory-pipeline
 
@@ -15,7 +17,7 @@ on:
   workflow_call:
     inputs:
       issue: { type: string, required: false, default: "", description: "Issue number (workflow_dispatch); taken from the event otherwise" }
-      from_stage: { type: string, required: false, default: triage, description: "triage, analysis, spec, build, qa or pr" }
+      from_stage: { type: string, required: false, default: triage, description: "triage, analysis, spec, build, qa or pr (review is set by intake)" }
       factory_repo: { type: string, required: false, default: davidwing-alt/software-factory }
       factory_ref: { type: string, required: false, default: main }
     secrets:
@@ -370,7 +372,9 @@ jobs:
   fix-1:
     permissions: { contents: read, issues: write }
     needs: [intake, route, quality-0]
-    if: "!failure() && !cancelled() && needs.quality-0.outputs.verdict == 'fix'"
+    if: >-
+      !failure() && !cancelled() && needs.intake.outputs.proceed == 'true' &&
+      (needs.quality-0.outputs.verdict == 'fix' || needs.intake.outputs.start == '6')
     uses: davidwing-alt/software-factory/.github/workflows/fix.yml@main
     with:
       issue: ${{ needs.intake.outputs.issue }}
@@ -488,7 +492,8 @@ jobs:
           pr=$(gh pr list --head "$BRANCH" --state open --json number --jq '.[0].number')
           [ -n "$pr" ] || { echo "::error::No open PR for $BRANCH"; exit 1; }
           gh pr edit "$pr" --title "$TITLE" --body-file "$BODY_FILE" > /dev/null
-          gh pr ready "$pr"
+          # After a "Request changes" round the PR is already ready; only drafts need marking.
+          if [ "$(gh pr view "$pr" --json isDraft --jq .isDraft)" = "true" ]; then gh pr ready "$pr"; fi
           owners=$(node -e 'const y=require("./.factory-src/node_modules/yaml");console.log(y.parse(require("fs").readFileSync(".factory/factory.yml","utf8")).gates.code_owners.join(","))')
           gh pr edit "$pr" --add-reviewer "$owners" > /dev/null || echo "::warning::Could not request review from $owners"
           echo "PR #$pr is ready for review"

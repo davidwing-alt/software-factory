@@ -1,5 +1,6 @@
 # Software factory caller. Starts the factory pipeline when a feature request is submitted, when the submitter
-# answers triage's questions, or by hand ("Run workflow") to restart a feature from a stage.
+# answers triage's questions, when a code owner requests changes on a factory PR (Gate 2), or by hand
+# ("Run workflow") to restart a feature from a stage.
 name: factory
 
 on:
@@ -7,6 +8,8 @@ on:
     types: [opened, labeled]
   issue_comment:
     types: [created]
+  pull_request_review:
+    types: [submitted]
   workflow_dispatch:
     inputs:
       issue: { description: "Issue number", required: true, type: string }
@@ -18,8 +21,9 @@ on:
         default: triage
 
 # One run at a time per feature. A queued run never cancels one that is waiting at Gate 1.
+# (A review run is grouped by its branch, so it cannot share the issue's group.)
 concurrency:
-  group: factory-${{ github.event.issue.number || inputs.issue }}
+  group: factory-${{ github.event.issue.number || inputs.issue || github.event.pull_request.head.ref }}
   cancel-in-progress: false
 
 permissions:
@@ -32,7 +36,9 @@ jobs:
     if: >-
       github.event_name == 'workflow_dispatch' ||
       (github.event_name == 'issues' && contains(github.event.issue.labels.*.name, 'factory:submitted')) ||
-      (github.event_name == 'issue_comment' && !github.event.issue.pull_request && contains(github.event.issue.labels.*.name, 'stage:needs-info'))
+      (github.event_name == 'issue_comment' && !github.event.issue.pull_request && contains(github.event.issue.labels.*.name, 'stage:needs-info')) ||
+      (github.event_name == 'pull_request_review' && github.event.review.state == 'changes_requested' &&
+       startsWith(github.event.pull_request.head.ref, 'factory/') && github.event.pull_request.head.repo.full_name == github.repository)
     uses: davidwing-alt/software-factory/.github/workflows/pipeline.yml@main
     with:
       issue: ${{ inputs.issue }}

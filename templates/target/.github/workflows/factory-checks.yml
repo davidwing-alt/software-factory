@@ -1,0 +1,21 @@
+# Software factory checks. On every PR: "spec lock and scope" and "human approval", both meant to be required
+# status checks on the default branch. After a factory PR merges: closes out the feature. Hourly: the guard sweep.
+name: factory-checks
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review, closed]
+  pull_request_review:
+    types: [submitted, dismissed]
+  schedule:
+    - cron: "17 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+  pull-requests: read
+
+jobs:
+  checks:
+    uses: davidwing-alt/software-factory/.github/workflows/checks.yml@main

@@ -64,5 +64,7 @@ build:
 # Model IDs are pinned in repository variables FACTORY_MODEL_DEFAULT (triage, analysis, spec, PR) and
 # FACTORY_MODEL_BUILD (build), so a model change is a deliberate settings change, reviewed per release.
 
-# Placeholders until the budget question in the design spec is answered (enforced from Phase 3).
-limits: { feature_budget_usd: 15, monthly_budget_usd: 150, build_max_turns: 80 }
+# Budgets, enforced by the factory: a run stops when its feature passes feature_budget_usd (add the factory:budget-ok
+# label to let it continue), and no new run starts once the month's spend reaches monthly_budget_usd. Each agent run
+# also has a ceiling (run_budget_usd, defaults in the factory). stuck_hours: when the hourly guard flags a feature.
+limits: { feature_budget_usd: 15, monthly_budget_usd: 150, build_max_turns: 80, stuck_hours: 3 }
