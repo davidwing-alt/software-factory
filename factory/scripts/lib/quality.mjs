@@ -64,6 +64,7 @@ export function decide({ verify, code, security, pass, maxPass = 2 }) {
   const blocking = [], medium = [], low = [];
   for (const c of verify?.checks ?? []) if (!c.passed) blocking.push({ source: "check", title: `\`${c.command}\` failed`, detail: c.tail ?? "" });
   if (verify?.dependency_review === "failure") blocking.push({ source: "check", title: "Dependency review failed", detail: "A dependency with a known vulnerability or a disallowed licence was added." });
+  if (verify?.dependency_review === "error") medium.push({ source: "check", title: "Dependency review could not run", detail: "Check the dependency graph setting and the job's permissions; dependencies were not reviewed." });
   for (const ac of verify?.conformance?.missing ?? []) blocking.push({ source: "conformance", title: `${ac} has no test`, detail: `Name a test after it: "${ac}: ..." with the issue tag.` });
   for (const f of code?.findings ?? []) {
     const item = { source: "code", ...f };

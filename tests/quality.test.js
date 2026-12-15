@@ -67,6 +67,11 @@ describe("quality verdict", () => {
     expect(decide({ verify: { ...green, conformance: { ok: false, missing: ["AC-2"], map: [] } }, pass: 0 }).blocking[0].title).toBe("AC-2 has no test");
     expect(decide({ verify: { ...green, dependency_review: "failure" }, code: code(), security: sec(), pass: 0 }).verdict).toBe("fix");
   });
+  it("reports a dependency review that could not run without blocking", () => {
+    const q = decide({ verify: { ...green, dependency_review: "error" }, code: code(), security: sec(), pass: 0 });
+    expect(q.verdict).toBe("pass");
+    expect(q.medium[0].title).toBe("Dependency review could not run");
+  });
   it("loops on a confident P0/P1, an unimplemented AC or a high security finding", () => {
     expect(decide({ verify: green, code: code([f("P1", 85)]), security: sec(), pass: 0 }).verdict).toBe("fix");
     expect(decide({ verify: green, code: code([], [{ ac: "AC-1", implemented: false, evidence: "no handler" }]), security: sec(), pass: 0 }).verdict).toBe("fix");

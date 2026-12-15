@@ -109,6 +109,9 @@ jobs:
         id: verify
         env:
           DEP_REVIEW: ${{ steps.deps.outcome }}
+          DEP_VULNERABLE: ${{ steps.deps.outputs.vulnerable-changes }}
+          DEP_LICENSE: ${{ steps.deps.outputs.invalid-license-changes }}
+          DEP_DENIED: ${{ steps.deps.outputs.denied-changes }}
           TARGET_DIR: ${{ github.workspace }}
         run: node "$CLI" verify --issue "$ISSUE" --slug "$SLUG"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

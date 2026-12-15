@@ -344,7 +344,12 @@ const commands = {
     const sources = Object.fromEntries(tests.map(f => [f, readFileSync(join(TARGET, f), "utf8")]));
     const conf = conformance(planAcs(issue, slug), sources, issue);
     if (!conf.ok) console.log(`::error::No tagged test for ${conf.missing.join(", ")}`);
-    const verify = { changed, checks, conformance: conf, dependency_review: env.DEP_REVIEW || "skipped" };
+    // Only real findings fail the dependency review; an error running it (API refused, graph off) is reported, not blocking.
+    const listed = v => { try { const a = JSON.parse(v || "[]"); return Array.isArray(a) && a.length > 0; } catch { return false; } };
+    const depFindings = ["DEP_VULNERABLE", "DEP_LICENSE", "DEP_DENIED"].some(k => listed(env[k]));
+    const dependency_review = depFindings ? "failure" : env.DEP_REVIEW === "failure" ? "error" : env.DEP_REVIEW || "skipped";
+    if (dependency_review === "error") console.log("::warning::Dependency review could not run; it is reported to the reviewer, not blocking.");
+    const verify = { changed, checks, conformance: conf, dependency_review };
     writeJson(join(RUN_DIR, "out/verify.json"), verify);
     const passed = checks.every(c => c.passed) && conf.ok && verify.dependency_review !== "failure";
     out("passed", String(passed));
