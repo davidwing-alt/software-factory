@@ -348,6 +348,7 @@ jobs:
           node "$CLI" status --issue "$ISSUE" --stage qa --result running --next qa
 
   quality-0:
+    permissions: { contents: read, issues: write }
     needs: [intake, route, push-build]
     if: >-
       !failure() && !cancelled() && needs.intake.outputs.proceed == 'true' &&
@@ -367,6 +368,7 @@ jobs:
       FACTORY_APP_PRIVATE_KEY: ${{ secrets.FACTORY_APP_PRIVATE_KEY }}
 
   fix-1:
+    permissions: { contents: read, issues: write }
     needs: [intake, route, quality-0]
     if: "!failure() && !cancelled() && needs.quality-0.outputs.verdict == 'fix'"
     uses: davidwing-alt/software-factory/.github/workflows/fix.yml@main
@@ -381,6 +383,7 @@ jobs:
     secrets: *secrets
 
   quality-1:
+    permissions: { contents: read, issues: write }
     needs: [intake, route, fix-1]
     if: "!failure() && !cancelled() && needs.fix-1.result == 'success'"
     uses: davidwing-alt/software-factory/.github/workflows/quality.yml@main
@@ -395,6 +398,7 @@ jobs:
     secrets: *secrets
 
   fix-2:
+    permissions: { contents: read, issues: write }
     needs: [intake, route, quality-1]
     if: "!failure() && !cancelled() && needs.quality-1.outputs.verdict == 'fix'"
     uses: davidwing-alt/software-factory/.github/workflows/fix.yml@main
@@ -409,6 +413,7 @@ jobs:
     secrets: *secrets
 
   quality-2:
+    permissions: { contents: read, issues: write }
     needs: [intake, route, fix-2]
     if: "!failure() && !cancelled() && needs.fix-2.result == 'success'"
     uses: davidwing-alt/software-factory/.github/workflows/quality.yml@main
