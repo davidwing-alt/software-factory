@@ -476,6 +476,8 @@ jobs:
         with:
           client-id: ${{ vars.FACTORY_APP_CLIENT_ID }}
           private-key: ${{ secrets.FACTORY_APP_PRIVATE_KEY }}
+          # Marking a PR ready needs contents write when the App did not open the PR.
+          permission-contents: write
           permission-pull-requests: write
       - name: Publish the description, mark ready, request review
         env:
