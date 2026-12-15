@@ -9,7 +9,7 @@ issue form ─► intake ─► triage ─► analysis ─► spec ─► [Gate 
         └─ blocking findings ─► fix pass (at most 2) ─► quality pass again ─► still failing: factory:blocked
 ```
 
-Every stage updates a status comment and a `stage:<name>` label on the issue. Phases 1 to 3 are built; the console (Phase 4) comes next.
+Every stage updates a status comment and a `stage:<name>` label on the issue. The **Factory Console** (`console/`) adds an intake form, a live tracker, a detail panel, retry from a stage and a spend view on top; see [console/README.md](console/README.md). Phases 1 to 4 are built; portability (Phase 5) comes next.
 
 A code owner's **Request changes** on the ready PR sends the review back to a fix pass, then through the quality passes again.
 
@@ -29,6 +29,7 @@ A code owner's **Request changes** on the ready PR sends the review back to a fi
 | Hooks: write and read fences, shell allowlist, secrets scan, formatter, done-means-done, audit log | `factory/hooks/guard.mjs` |
 | BMAD install and plan template | `factory/scripts/bmad-install.sh`, `factory/templates/` |
 | Files a target repo adds | `templates/target/` |
+| Factory Console (web app, Dockerfile, AWS CloudFormation) and its deploy workflow | `console/`, `.github/workflows/console-deploy.yml` |
 
 ### Guardrails
 

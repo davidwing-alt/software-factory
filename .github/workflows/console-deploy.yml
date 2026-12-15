@@ -1,0 +1,57 @@
+# Builds the Factory Console image and rolls it out on ECS Fargate. AWS access is through OIDC: the workflow assumes
+# the stack's deploy role, which trusts only this repo's main branch. Does nothing until AWS_DEPLOY_ROLE_ARN is set.
+name: console-deploy
+
+on:
+  push:
+    branches: [main]
+    paths: ["console/**", "factory/scripts/lib/**", "factory/schemas/**", "package-lock.json", ".github/workflows/console-deploy.yml"]
+  workflow_dispatch:
+
+concurrency: { group: console-deploy, cancel-in-progress: false }
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  deploy:
+    if: vars.AWS_DEPLOY_ROLE_ARN != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      AWS_REGION: ${{ vars.AWS_REGION || 'eu-west-1' }}
+      CLUSTER: factory
+      SERVICE: factory-console
+      FAMILY: factory-console
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with: { node-version: 22 }
+      - name: Test before shipping
+        run: npm ci --no-audit --no-fund && npx vitest run tests/console.test.js
+      - uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
+        with:
+          role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+      - name: Build and push the image
+        id: image
+        run: |
+          registry="$(aws sts get-caller-identity --query Account --output text).dkr.ecr.${AWS_REGION}.amazonaws.com"
+          aws ecr get-login-password | docker login --username AWS --password-stdin "$registry"
+          image="${registry}/factory-console:${GITHUB_SHA::12}"
+          docker build -f console/Dockerfile -t "$image" .
+          docker push "$image"
+          echo "image=$image" >> "$GITHUB_OUTPUT"
+      - name: Roll out
+        env:
+          IMAGE: ${{ steps.image.outputs.image }}
+        run: |
+          aws ecs describe-task-definition --task-definition "$FAMILY" --query taskDefinition > td.json
+          jq --arg img "$IMAGE" '.containerDefinitions[0].image = $img
+            | del(.taskDefinitionArn, .revision, .status, .requiresAttributes, .compatibilities, .registeredAt, .registeredBy)' td.json > td-new.json
+          arn=$(aws ecs register-task-definition --cli-input-json file://td-new.json --query taskDefinition.taskDefinitionArn --output text)
+          aws ecs update-service --cluster "$CLUSTER" --service "$SERVICE" --task-definition "$arn" --desired-count 1 > /dev/null
+          aws ecs wait services-stable --cluster "$CLUSTER" --services "$SERVICE"
+          echo "Running $IMAGE as $arn" >> "$GITHUB_STEP_SUMMARY"
