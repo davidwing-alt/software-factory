@@ -309,12 +309,14 @@ const commands = {
       const now = specHash(readFileSync(join(TARGET, planPath(issue, slug)), "utf8"));
       if (now !== locked) fail(`Spec lock broken: the ${mode} agent changed the approved parts of the plan (${locked.slice(0, 12)} → ${now.slice(0, 12)}).`);
     }
+    // Keep the agent's record next to the plan (the folder is missing on a branch made by hand).
+    const record = name => { const to = join(specDir(issue, slug), "factory", name); mkdirSync(dirname(join(TARGET, to)), { recursive: true }); copyFileSync(join(dir, "out", name), join(TARGET, to)); git("add", to); };
     if (mode === "build" || mode === "fix") {
       const r = readJson(join(dir, "out", `${mode}.json`));
       if (r.status !== "built") fail(`The ${mode} agent stopped: ${r.blocking_condition || "no reason given"}`);
-      if (mode === "build") { copyFileSync(join(dir, "out/build.json"), join(TARGET, specDir(issue, slug), "factory/build.json")); git("add", join(specDir(issue, slug), "factory/build.json")); }
+      if (mode === "build") record("build.json");
     }
-    if (mode === "qa") { copyFileSync(join(dir, "out/qa.json"), join(TARGET, specDir(issue, slug), "factory/qa.json")); git("add", join(specDir(issue, slug), "factory/qa.json")); }
+    if (mode === "qa") record("qa.json");
   },
 
   // The deterministic half of QA: runs the right-sized checks for what the change touches, checks that every
