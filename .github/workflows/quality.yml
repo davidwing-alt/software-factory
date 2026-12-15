@@ -119,7 +119,8 @@ jobs:
 
   code-review:
     needs: verify
-    if: needs.verify.outputs.passed == 'true'
+    # !failure() stops GitHub's implicit success() check, which would skip this job whenever QA was skipped (fix passes).
+    if: "!failure() && !cancelled() && needs.verify.outputs.passed == 'true'"
     uses: davidwing-alt/software-factory/.github/workflows/run-agent.yml@main
     with:
       agent: code-review
@@ -137,7 +138,8 @@ jobs:
 
   security-review:
     needs: verify
-    if: needs.verify.outputs.passed == 'true'
+    # !failure() stops GitHub's implicit success() check, which would skip this job whenever QA was skipped (fix passes).
+    if: "!failure() && !cancelled() && needs.verify.outputs.passed == 'true'"
     uses: davidwing-alt/software-factory/.github/workflows/run-agent.yml@main
     with:
       agent: security-review
