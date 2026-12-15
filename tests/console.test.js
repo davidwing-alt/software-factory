@@ -213,3 +213,17 @@ describe("console server", () => {
     expect(d.budgets[REPO]).toMatchObject({ feature_budget_usd: 15, monthly_budget_usd: 150 });
   });
 });
+
+describe("console address", () => {
+  it("takes its address from the request when PUBLIC_URL is unset (an AWS-provided address)", async () => {
+    const { privateKey } = generateKeyPairSync("rsa", { modulusLength: 2048, privateKeyEncoding: { type: "pkcs8", format: "pem" }, publicKeyEncoding: { type: "spki", format: "pem" } });
+    const { server } = createConsole({ FACTORY_REPOS: REPO, GITHUB_APP_CLIENT_ID: "Iv23test", GITHUB_APP_CLIENT_SECRET: "cs", GITHUB_APP_PRIVATE_KEY: privateKey, WEBHOOK_SECRET: "w", SESSION_SECRET: "s" }, { log: { error: () => {} } });
+    await new Promise(r => server.listen(0, r));
+    try {
+      // fetch() will not send a custom Host header; the load balancer does, so use a raw request.
+      const location = await new Promise((resolve, reject) => request({ port: server.address().port, path: "/login", headers: { host: "fc-1a2b.ecs.eu-west-1.on.aws", "x-forwarded-proto": "https" } },
+        res => { res.resume(); resolve(res.headers.location); }).on("error", reject).end());
+      expect(new URL(location).searchParams.get("redirect_uri")).toBe("https://fc-1a2b.ecs.eu-west-1.on.aws/auth/callback");
+    } finally { server.close(); }
+  });
+});

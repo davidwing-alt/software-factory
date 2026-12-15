@@ -1,5 +1,6 @@
-# Builds the Factory Console image and rolls it out on ECS Fargate. AWS access is through OIDC: the workflow assumes
+# Builds the Factory Console image and rolls it out on ECS Express Mode. AWS access is through OIDC: the workflow assumes
 # the stack's deploy role, which trusts only this repo's main branch. Does nothing until AWS_DEPLOY_ROLE_ARN is set.
+# Before the service exists (the stack's first create), it only pushes the image and prints the tag to create it with.
 name: console-deploy
 
 on:
@@ -23,7 +24,6 @@ jobs:
       AWS_REGION: ${{ vars.AWS_REGION || 'eu-west-1' }}
       CLUSTER: factory
       SERVICE: factory-console
-      FAMILY: factory-console
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { persist-credentials: false }
@@ -48,10 +48,19 @@ jobs:
         env:
           IMAGE: ${{ steps.image.outputs.image }}
         run: |
-          aws ecs describe-task-definition --task-definition "$FAMILY" --query taskDefinition > td.json
-          jq --arg img "$IMAGE" '.containerDefinitions[0].image = $img
-            | del(.taskDefinitionArn, .revision, .status, .requiresAttributes, .compatibilities, .registeredAt, .registeredBy)' td.json > td-new.json
-          arn=$(aws ecs register-task-definition --cli-input-json file://td-new.json --query taskDefinition.taskDefinitionArn --output text)
-          aws ecs update-service --cluster "$CLUSTER" --service "$SERVICE" --task-definition "$arn" --desired-count 1 > /dev/null
+          account=$(aws sts get-caller-identity --query Account --output text)
+          arn="arn:aws:ecs:${AWS_REGION}:${account}:service/${CLUSTER}/${SERVICE}"
+          if ! aws ecs describe-express-gateway-service --service-arn "$arn" --query service.activeConfigurations[0].primaryContainer > current.json 2> err.txt; then
+            if grep -qiE "not ?found|does not exist" err.txt; then
+              tag="${IMAGE##*:}"
+              { echo "### Image pushed; the service does not exist yet"; echo; echo "Update the CloudFormation stack with **ImageTag = \`${tag}\`** to create it."; } >> "$GITHUB_STEP_SUMMARY"
+              echo "::notice::Image pushed as ${tag}. Update the stack with ImageTag=${tag} to create the service."
+              exit 0
+            fi
+            cat err.txt; exit 1
+          fi
+          # Same container settings (environment, secrets, logs, port) with the new image.
+          jq --arg img "$IMAGE" '.image = $img' current.json > next.json
+          aws ecs update-express-gateway-service --service-arn "$arn" --primary-container file://next.json > /dev/null
           aws ecs wait services-stable --cluster "$CLUSTER" --services "$SERVICE"
-          echo "Running $IMAGE as $arn" >> "$GITHUB_STEP_SUMMARY"
+          echo "Running $IMAGE" >> "$GITHUB_STEP_SUMMARY"

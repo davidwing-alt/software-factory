@@ -29,7 +29,7 @@ A code owner's **Request changes** on the ready PR sends the review back to a fi
 | Hooks: write and read fences, shell allowlist, secrets scan, formatter, done-means-done, audit log | `factory/hooks/guard.mjs` |
 | BMAD install and plan template | `factory/scripts/bmad-install.sh`, `factory/templates/` |
 | Files a target repo adds | `templates/target/` |
-| Factory Console (web app, Dockerfile, AWS CloudFormation) and its deploy workflow | `console/`, `.github/workflows/console-deploy.yml` |
+| Factory Console (web app, Dockerfile, CloudFormation for ECS Express Mode) and its deploy workflow | `console/`, `.github/workflows/console-deploy.yml` |
 
 ### Guardrails
 

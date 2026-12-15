@@ -18,18 +18,20 @@ const TYPES = { html: "text/html; charset=utf-8", js: "text/javascript; charset=
 const RETRY_STAGES = ENTRY_POINTS.filter(s => s !== "review");
 
 export function createConsole(env = process.env, { fetchImpl = fetch, log = console } = {}) {
-  const required = ["FACTORY_REPOS", "GITHUB_APP_CLIENT_ID", "GITHUB_APP_CLIENT_SECRET", "GITHUB_APP_PRIVATE_KEY", "WEBHOOK_SECRET", "SESSION_SECRET", "PUBLIC_URL"];
+  const required = ["FACTORY_REPOS", "GITHUB_APP_CLIENT_ID", "GITHUB_APP_CLIENT_SECRET", "GITHUB_APP_PRIVATE_KEY", "WEBHOOK_SECRET", "SESSION_SECRET"];
   const missing = required.filter(k => !env[k]);
   if (missing.length) throw new Error(`Missing configuration: ${missing.join(", ")}`);
   const repos = env.FACTORY_REPOS.split(",").map(s => s.trim()).filter(Boolean);
-  const publicUrl = env.PUBLIC_URL.replace(/\/$/, "");
-  const secure = publicUrl.startsWith("https://");
+  // The console's own address. Without PUBLIC_URL it comes from each request (the load balancer's Host and
+  // X-Forwarded-Proto), so an AWS-provided address works without configuration. GitHub only accepts the sign-in
+  // callback registered on the App, so a forged Host header cannot redirect a sign-in elsewhere.
+  const baseOf = req => (env.PUBLIC_URL ? env.PUBLIC_URL.replace(/\/$/, "") : `${String(req.headers["x-forwarded-proto"] ?? "http").split(",")[0].trim()}://${req.headers.host ?? "localhost"}`);
   const app = githubApp({ clientId: env.GITHUB_APP_CLIENT_ID, clientSecret: env.GITHUB_APP_CLIENT_SECRET, privateKey: env.GITHUB_APP_PRIVATE_KEY.replace(/\\n/g, "\n"),
     api: env.GITHUB_API_URL || "https://api.github.com", web: env.GITHUB_WEB_URL || "https://github.com", fetchImpl });
   const store = createStore({ app, repos, fullRefreshMs: Number(env.FULL_REFRESH_MS || 60e3), log });
   const sess = sessions(env.SESSION_SECRET);
   const pendingLogins = new Map(); // state -> created
-  const cookie = (name, value, maxAge) => `${name}=${encodeURIComponent(value)}; Path=/; HttpOnly; SameSite=Lax${secure ? "; Secure" : ""}${maxAge != null ? `; Max-Age=${maxAge}` : ""}`;
+  const cookie = (req, name, value, maxAge) => `${name}=${encodeURIComponent(value)}; Path=/; HttpOnly; SameSite=Lax${baseOf(req).startsWith("https://") ? "; Secure" : ""}${maxAge != null ? `; Max-Age=${maxAge}` : ""}`;
 
   // Who may use the console, from each repo's factory.yml: submitters, spec approvers and code owners.
   async function roles(login) {
@@ -57,21 +59,21 @@ export function createConsole(env = process.env, { fetchImpl = fetch, log = cons
       const state = app.newState();
       pendingLogins.set(state, Date.now());
       for (const [k, t] of pendingLogins) if (Date.now() - t > 10 * 60e3) pendingLogins.delete(k);
-      res.writeHead(302, { location: app.authorizeUrl({ redirectUri: `${publicUrl}/auth/callback`, state }), ...SECURITY_HEADERS }).end();
+      res.writeHead(302, { location: app.authorizeUrl({ redirectUri: `${baseOf(req)}/auth/callback`, state }), ...SECURITY_HEADERS }).end();
     },
 
     "GET /auth/callback": async (req, res, url) => {
       const state = url.searchParams.get("state"), code = url.searchParams.get("code");
       if (!state || !pendingLogins.delete(state) || !code) return send(res, 400, page("Sign-in failed", "The sign-in link expired or was not started here. <a href=\"/login\">Try again</a>."), TYPES.html);
-      const t = await app.exchangeCode(code, `${publicUrl}/auth/callback`);
+      const t = await app.exchangeCode(code, `${baseOf(req)}/auth/callback`);
       const user = await app.asUser(t.token).get("/user");
       const r = await roles(user.login);
       if (!r.any) return send(res, 403, page("Not on the list", `@${esc(user.login)} is not a submitter, spec approver or code owner of any onboarded repo.`), TYPES.html);
       const c = sess.create({ login: user.login, avatar: user.avatar_url, ...t });
-      res.writeHead(302, { location: "/", "set-cookie": cookie("fc_session", c), ...SECURITY_HEADERS }).end();
+      res.writeHead(302, { location: "/", "set-cookie": cookie(req, "fc_session", c), ...SECURITY_HEADERS }).end();
     },
 
-    "POST /logout": (req, res, url, s) => { sess.destroy(s.id); res.writeHead(303, { location: "/login", "set-cookie": cookie("fc_session", "", 0) }).end(); },
+    "POST /logout": (req, res, url, s) => { sess.destroy(s.id); res.writeHead(303, { location: "/login", "set-cookie": cookie(req, "fc_session", "", 0) }).end(); },
 
     "GET /api/me": async (req, res, url, s) => {
       const r = await roles(s.login);
@@ -139,7 +141,7 @@ export function createConsole(env = process.env, { fetchImpl = fetch, log = cons
   const OPEN = new Set(["GET /healthz", "GET /login", "GET /auth/callback", "POST /webhook"]);
 
   async function handle(req, res) {
-    const url = new URL(req.url, publicUrl);
+    const url = new URL(req.url, baseOf(req));
     const key = `${req.method} ${url.pathname}`;
     try {
       if (req.method === "GET" && url.pathname in STATIC) {
