@@ -34,7 +34,10 @@ async function boot() {
 
 // ── Tracker ─────────────────────────────────────────────────────────────────────────────────────────────────────────
 const features = new Map();
-let showClosed = false, live = "connecting", flashKey = null;
+// The "Show closed" choice is remembered per browser; storage can be unavailable (private windows), so it is optional.
+const remembered = (() => { try { return localStorage.getItem("fc.showClosed") === "1"; } catch { return false; } })();
+const setShowClosed = v => { showClosed = v; try { localStorage.setItem("fc.showClosed", v ? "1" : "0"); } catch { /* not kept */ } renderTracker(); };
+let showClosed = remembered, live = "connecting", flashKey = null;
 
 function stepper(f) {
   return h("ol", { class: "steps", "aria-label": `Stage ${f.step + 1} of ${me.steps.length}: ${f.stage_name}` },
@@ -65,13 +68,19 @@ function renderTracker() {
   const head = h("div", { class: "bar" },
     h("h1", {}, "Features"),
     h("span", { class: `live ${live}`, title: live === "live" ? "Updates arrive as GitHub reports them" : "Live updates are down; refreshing every 30 seconds" }, live === "live" ? "Live" : live === "polling" ? "Polling every 30 s" : "Connecting…"),
-    h("label", { class: "toggle" }, h("input", { type: "checkbox", checked: showClosed, onchange: e => { showClosed = e.target.checked; renderTracker(); } }), "Show closed"),
+    h("label", { class: "toggle" }, h("input", { type: "checkbox", checked: showClosed, onchange: e => setShowClosed(e.target.checked) }), "Show closed"),
     h("a", { class: "button", href: "/new" }, "New feature"));
   const table = list.length
     ? h("div", { class: "scroll" }, h("table", { class: "features" },
         h("thead", {}, h("tr", {}, ["Feature", "Stage", "Waiting on", "In stage", "Spend", "Links"].map(t => h("th", { scope: "col" }, t)))),
         h("tbody", {}, list.map(row))))
-    : h("p", { class: "empty" }, showClosed ? "No factory features yet." : "No open features. ", h("a", { href: "/new" }, "Submit one"));
+    : emptyState();
+  function emptyState() {
+    const closed = [...features.values()].filter(f => !f.open).length;
+    if (showClosed || !closed) return h("p", { class: "empty" }, "No factory features yet. ", h("a", { href: "/new" }, "Submit one"));
+    return h("p", { class: "empty" }, `No open features. ${closed} closed ${closed === 1 ? "feature is" : "features are"} hidden: `,
+      h("button", { class: "link", onclick: () => setShowClosed(true) }, "show them"), " or ", h("a", { href: "/new" }, "submit a new one"), ".");
+  }
   $("#app").replaceChildren(head, table);
 }
 

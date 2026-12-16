@@ -46,6 +46,7 @@ tr.closed { opacity: .65; }
 .features td.links { white-space: nowrap; } .features td.links a { margin-right: .6rem; }
 .stage { font-size: .85rem; margin-top: .25rem; }
 .stage.people { color: var(--people); } .stage.bad { color: var(--bad); }
+.empty button.link { text-decoration: underline; font: inherit; }
 .empty { padding: 2rem; text-align: center; background: var(--panel); border: 1px dashed var(--line); border-radius: 8px; color: var(--muted); }
 
 .steps { display: flex; gap: 3px; list-style: none; margin: 0; padding: 0; }
