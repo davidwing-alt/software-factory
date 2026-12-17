@@ -75,6 +75,8 @@ A code owner's **Request changes** on the ready PR sends the review back to a fi
 5. Labels are created by the pipeline on its first run.
 6. In the default branch's ruleset, require the status checks **checks / spec lock and scope** and **checks / human approval** (they appear after `factory-checks.yml` has run once). Add a second ruleset on `factory/**` that only the factory's App may create or update.
 
+A review on a PR does not start its own copy of those two checks: `factory-checks.yml` sends `pull_request_review` events to `approval-rerun.yml`, which re-runs the PR's existing checks run. GitHub judges a required check by its newest result, so a separate review-triggered run (with "spec lock and scope" skipped) would block the merge.
+
 ## The GitHub App
 
 Create it at **Settings → Developer settings → GitHub Apps → New GitHub App**:
@@ -84,6 +86,22 @@ Create it at **Settings → Developer settings → GitHub Apps → New GitHub Ap
 - Install on: only the target repos.
 
 Then generate a private key and note the client ID.
+
+## Versions
+
+Peak Energy Ops calls the factory by tag (`@v1.0`), not `@main`, so a change merged to the factory reaches it only when its callers move to a new tag.
+
+**Cut a release** from an up-to-date `main` with a clean working tree:
+
+```bash
+npm run release -- v1.1 --push
+```
+
+GitHub does not allow a variable in `uses:`, so the script makes a release commit off `main` in which every factory-to-factory workflow link and every `factory_ref` default names the tag, tags that commit, and pushes only the tag. `main` keeps `@main` for development. Then add release notes on GitHub (Releases → Draft a new release → choose the tag).
+
+**Upgrade the target repo** with a PR that changes `@v1.0` to the new tag in its `.github/workflows/factory.yml` and `factory-checks.yml`, plus anything the release notes say a caller needs. Let a feature that is mid-pipeline finish first: a run keeps the version it started on, but a restart from a stage uses the new one.
+
+**Test a change before releasing it** by pointing one caller at `@main` on a branch, or at a commit SHA, and running a feature from that branch.
 
 ## Re-running from a stage
 

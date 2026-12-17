@@ -1,0 +1,40 @@
+# Called from a target repo's factory-checks.yml when someone submits or dismisses a review on a PR. It re-runs that
+# PR's own factory-checks run, so "human approval" is re-evaluated in the same run as "spec lock and scope".
+# GitHub judges a required check by its newest result: a separate review-triggered run would add newer, skipped or
+# stale copies of those checks and block the merge.
+name: factory-approval-rerun
+
+on:
+  workflow_call:
+
+permissions: {}
+
+jobs:
+  rerun:
+    name: re-run checks after review
+    if: github.event_name == 'pull_request_review'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions: { actions: write }
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ github.event.pull_request.head.sha }}
+          WORKFLOW: ${{ github.workflow }}
+        run: |
+          set -euo pipefail
+          latest() {
+            gh api "repos/$REPO/actions/runs?head_sha=$SHA&event=pull_request&per_page=100" \
+              --jq "[.workflow_runs[] | select(.name == env.WORKFLOW)] | sort_by(.created_at) | last | \"\(.id // \"\") \(.status // \"\")\""
+          }
+          # The PR's run may still be going (a review straight after a push): wait for it, up to 10 minutes.
+          for _ in $(seq 1 30); do
+            read -r id status <<< "$(latest)"
+            [ -z "$id" ] && { echo "::error::No $WORKFLOW run for this PR's latest commit $SHA. Push a commit or re-run it by hand."; exit 1; }
+            [ "$status" = "completed" ] && break
+            sleep 20
+          done
+          [ "$status" = "completed" ] || { echo "::error::Run $id is still $status after 10 minutes."; exit 1; }
+          gh api -X POST "repos/$REPO/actions/runs/$id/rerun" > /dev/null
+          echo "Re-running $WORKFLOW run $id for $SHA." | tee -a "$GITHUB_STEP_SUMMARY"

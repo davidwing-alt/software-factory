@@ -4,7 +4,8 @@
   "type": "module",
   "scripts": {
     "test": "vitest run",
-    "console": "node console/server.mjs"
+    "console": "node console/server.mjs",
+    "release": "node scripts/release.mjs"
   },
   "dependencies": {
     "ajv": "8.20.0",

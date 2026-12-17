@@ -438,9 +438,10 @@ const commands = {
 
     const failedChecks = verify.checks.filter(c => !c.passed).length;
     const qaResult = verified ? `${verify.checks.length} checks passed` : `${failedChecks} of ${verify.checks.length} checks failed${verify.conformance.ok ? "" : `; no test for ${verify.conformance.missing.join(", ")}`}`;
-    const cost = ["qa", "code-review", "security-review"].map(k => Number(flags[`cost-${k}`] || 0)).reduce((a, b) => a + b, 0);
-    await updateStatus(gh, issue, { stage: "qa", result: qaResult });
-    if (verified) await updateStatus(gh, issue, { stage: "review", result: `${q.blocking.length} blocking, ${q.medium.length} for the reviewer, ${q.low.length} minor`, cost: cost || undefined });
+    // QA's cost goes on its own row, even when its checks fail; the review row carries the two reviews.
+    const costOf = keys => keys.map(k => Number(flags[`cost-${k}`] || 0)).reduce((a, b) => a + b, 0) || undefined;
+    await updateStatus(gh, issue, { stage: "qa", result: qaResult, cost: costOf(["qa"]) });
+    if (verified) await updateStatus(gh, issue, { stage: "review", result: `${q.blocking.length} blocking, ${q.medium.length} for the reviewer, ${q.low.length} minor`, cost: costOf(["code-review", "security-review"]) });
     const next = { pass: "pr-ready", fix: "fixing", blocked: null }[q.verdict];
     if (q.verdict === "fix") await updateStatus(gh, issue, { stage: "fixing", result: "running", current: "fixing" });
     if (next) await moveLabel(gh, issue, next);

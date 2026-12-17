@@ -1,5 +1,6 @@
 # Software factory checks. On every PR: "spec lock and scope" and "human approval", both meant to be required
-# status checks on the default branch. After a factory PR merges: closes out the feature. Hourly: the guard sweep.
+# status checks on the default branch. A review re-runs the PR's own checks run, so an approval turns "human approval"
+# green without a separate run. After a factory PR merges: closes out the feature. Hourly: the guard sweep.
 name: factory-checks
 
 on:
@@ -18,4 +19,10 @@ permissions:
 
 jobs:
   checks:
+    if: github.event_name != 'pull_request_review'
     uses: davidwing-alt/software-factory/.github/workflows/checks.yml@main
+  review:
+    if: github.event_name == 'pull_request_review'
+    uses: davidwing-alt/software-factory/.github/workflows/approval-rerun.yml@main
+    permissions:
+      actions: write

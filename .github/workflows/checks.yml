@@ -1,11 +1,13 @@
 # The factory's merge-time checks and housekeeping, called from a target repo's factory-checks.yml.
 #   spec lock and scope  every PR: a factory/* branch still carries the plan approved at Gate 1, and its whole diff stays
 #                        inside that plan (other branches pass)
-#   human approval       every PR and review: the latest commit is approved by a code owner who is a person (not a bot,
-#                        not the factory's App) and did not write the PR
+#   human approval       every PR: the latest commit is approved by a code owner who is a person (not a bot, not the
+#                        factory's App) and did not write the PR. A review re-runs this workflow's PR run
+#                        (approval-rerun.yml), so the result stays in the same run as "spec lock and scope".
 #   post-merge           a merged factory PR: stage:merged, the final status row, the issue closed
 #   sweep                hourly: features stuck in an automated stage, duplicate stage labels, leftover branches
-# Make the first two required status checks on the default branch's ruleset.
+# Make the first two required status checks on the default branch's ruleset. Call it for every event except
+# pull_request_review, which goes to approval-rerun.yml (see the caller template).
 name: factory-checks
 
 on:
@@ -50,9 +52,7 @@ jobs:
 
   human-approval:
     name: human approval
-    if: >-
-      (github.event_name == 'pull_request' && github.event.action != 'closed') ||
-      github.event_name == 'pull_request_review'
+    if: github.event_name == 'pull_request' && github.event.action != 'closed'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions: { contents: read, pull-requests: read }
