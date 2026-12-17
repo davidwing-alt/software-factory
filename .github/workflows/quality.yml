@@ -18,7 +18,7 @@ on:
       pass: { type: number, required: true, description: "0 after the build, 1 and 2 after fix passes" }
       run_qa: { type: boolean, required: false, default: false }
       factory_repo: { type: string, required: false, default: davidwing-alt/software-factory }
-      factory_ref: { type: string, required: false, default: main }
+      factory_ref: { type: string, required: false, default: v1.0 }
     secrets:
       ANTHROPIC_API_KEY: { required: true }
       FACTORY_APP_PRIVATE_KEY: { required: true }
@@ -41,7 +41,7 @@ env:
 jobs:
   qa:
     if: inputs.run_qa
-    uses: davidwing-alt/software-factory/.github/workflows/run-agent.yml@main
+    uses: davidwing-alt/software-factory/.github/workflows/run-agent.yml@v1.0
     with:
       agent: qa
       issue: ${{ inputs.issue }}
@@ -121,7 +121,7 @@ jobs:
     needs: verify
     # !failure() stops GitHub's implicit success() check, which would skip this job whenever QA was skipped (fix passes).
     if: "!failure() && !cancelled() && needs.verify.outputs.passed == 'true'"
-    uses: davidwing-alt/software-factory/.github/workflows/run-agent.yml@main
+    uses: davidwing-alt/software-factory/.github/workflows/run-agent.yml@v1.0
     with:
       agent: code-review
       issue: ${{ inputs.issue }}
@@ -140,7 +140,7 @@ jobs:
     needs: verify
     # !failure() stops GitHub's implicit success() check, which would skip this job whenever QA was skipped (fix passes).
     if: "!failure() && !cancelled() && needs.verify.outputs.passed == 'true'"
-    uses: davidwing-alt/software-factory/.github/workflows/run-agent.yml@main
+    uses: davidwing-alt/software-factory/.github/workflows/run-agent.yml@v1.0
     with:
       agent: security-review
       issue: ${{ inputs.issue }}

@@ -16,7 +16,7 @@ on:
       default_branch: { type: string, required: false, default: main }
       artifact_suffix: { type: string, required: false, default: "", description: "Keeps artifact names unique when an agent runs more than once (fix passes)" }
       factory_repo: { type: string, required: false, default: davidwing-alt/software-factory }
-      factory_ref: { type: string, required: false, default: main }
+      factory_ref: { type: string, required: false, default: v1.0 }
     secrets:
       ANTHROPIC_API_KEY: { required: true }
     outputs:

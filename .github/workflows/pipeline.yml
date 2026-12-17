@@ -19,7 +19,7 @@ on:
       issue: { type: string, required: false, default: "", description: "Issue number (workflow_dispatch); taken from the event otherwise" }
       from_stage: { type: string, required: false, default: triage, description: "triage, analysis, spec, build, qa or pr (review is set by intake)" }
       factory_repo: { type: string, required: false, default: davidwing-alt/software-factory }
-      factory_ref: { type: string, required: false, default: main }
+      factory_ref: { type: string, required: false, default: v1.0 }
     secrets:
       ANTHROPIC_API_KEY: { required: true }
       FACTORY_APP_PRIVATE_KEY: { required: true }
@@ -72,7 +72,7 @@ jobs:
   triage:
     needs: intake
     if: needs.intake.outputs.proceed == 'true' && needs.intake.outputs.start == '0'
-    uses: davidwing-alt/software-factory/.github/workflows/run-agent.yml@main
+    uses: davidwing-alt/software-factory/.github/workflows/run-agent.yml@v1.0
     with:
       agent: triage
       issue: ${{ needs.intake.outputs.issue }}
@@ -139,7 +139,7 @@ jobs:
     if: >-
       !failure() && !cancelled() && needs.intake.outputs.proceed == 'true' &&
       (needs.route.outputs.go == 'true' || needs.intake.outputs.start == '1')
-    uses: davidwing-alt/software-factory/.github/workflows/run-agent.yml@main
+    uses: davidwing-alt/software-factory/.github/workflows/run-agent.yml@v1.0
     with:
       agent: analyst
       issue: ${{ needs.intake.outputs.issue }}
@@ -191,7 +191,7 @@ jobs:
     if: >-
       !failure() && !cancelled() && needs.intake.outputs.proceed == 'true' &&
       (needs.save-context.result == 'success' || needs.intake.outputs.start == '2')
-    uses: davidwing-alt/software-factory/.github/workflows/run-agent.yml@main
+    uses: davidwing-alt/software-factory/.github/workflows/run-agent.yml@v1.0
     with:
       agent: spec-writer
       issue: ${{ needs.intake.outputs.issue }}
@@ -298,7 +298,7 @@ jobs:
   build:
     needs: [intake, route, open-spec-pr, gate-1]
     if: "!failure() && !cancelled() && needs.gate-1.result == 'success'"
-    uses: davidwing-alt/software-factory/.github/workflows/run-agent.yml@main
+    uses: davidwing-alt/software-factory/.github/workflows/run-agent.yml@v1.0
     with:
       agent: build
       issue: ${{ needs.intake.outputs.issue }}
@@ -355,7 +355,7 @@ jobs:
     if: >-
       !failure() && !cancelled() && needs.intake.outputs.proceed == 'true' &&
       (needs.push-build.result == 'success' || needs.intake.outputs.start == '5')
-    uses: davidwing-alt/software-factory/.github/workflows/quality.yml@main
+    uses: davidwing-alt/software-factory/.github/workflows/quality.yml@v1.0
     with:
       issue: ${{ needs.intake.outputs.issue }}
       slug: ${{ needs.route.outputs.slug || needs.intake.outputs.slug }}
@@ -375,7 +375,7 @@ jobs:
     if: >-
       !failure() && !cancelled() && needs.intake.outputs.proceed == 'true' &&
       (needs.quality-0.outputs.verdict == 'fix' || needs.intake.outputs.start == '6')
-    uses: davidwing-alt/software-factory/.github/workflows/fix.yml@main
+    uses: davidwing-alt/software-factory/.github/workflows/fix.yml@v1.0
     with:
       issue: ${{ needs.intake.outputs.issue }}
       slug: ${{ needs.route.outputs.slug || needs.intake.outputs.slug }}
@@ -390,7 +390,7 @@ jobs:
     permissions: { contents: read, issues: write }
     needs: [intake, route, fix-1]
     if: "!failure() && !cancelled() && needs.fix-1.result == 'success'"
-    uses: davidwing-alt/software-factory/.github/workflows/quality.yml@main
+    uses: davidwing-alt/software-factory/.github/workflows/quality.yml@v1.0
     with:
       issue: ${{ needs.intake.outputs.issue }}
       slug: ${{ needs.route.outputs.slug || needs.intake.outputs.slug }}
@@ -405,7 +405,7 @@ jobs:
     permissions: { contents: read, issues: write }
     needs: [intake, route, quality-1]
     if: "!failure() && !cancelled() && needs.quality-1.outputs.verdict == 'fix'"
-    uses: davidwing-alt/software-factory/.github/workflows/fix.yml@main
+    uses: davidwing-alt/software-factory/.github/workflows/fix.yml@v1.0
     with:
       issue: ${{ needs.intake.outputs.issue }}
       slug: ${{ needs.route.outputs.slug || needs.intake.outputs.slug }}
@@ -420,7 +420,7 @@ jobs:
     permissions: { contents: read, issues: write }
     needs: [intake, route, fix-2]
     if: "!failure() && !cancelled() && needs.fix-2.result == 'success'"
-    uses: davidwing-alt/software-factory/.github/workflows/quality.yml@main
+    uses: davidwing-alt/software-factory/.github/workflows/quality.yml@v1.0
     with:
       issue: ${{ needs.intake.outputs.issue }}
       slug: ${{ needs.route.outputs.slug || needs.intake.outputs.slug }}
@@ -437,7 +437,7 @@ jobs:
       !failure() && !cancelled() && needs.intake.outputs.proceed == 'true' &&
       (needs.quality-0.outputs.verdict == 'pass' || needs.quality-1.outputs.verdict == 'pass' ||
        needs.quality-2.outputs.verdict == 'pass' || needs.intake.outputs.start == '4')
-    uses: davidwing-alt/software-factory/.github/workflows/run-agent.yml@main
+    uses: davidwing-alt/software-factory/.github/workflows/run-agent.yml@v1.0
     with:
       agent: pr
       issue: ${{ needs.intake.outputs.issue }}

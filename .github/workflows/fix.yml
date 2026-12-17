@@ -11,7 +11,7 @@ on:
       default_branch: { type: string, required: true }
       pass: { type: number, required: true, description: "1 or 2" }
       factory_repo: { type: string, required: false, default: davidwing-alt/software-factory }
-      factory_ref: { type: string, required: false, default: main }
+      factory_ref: { type: string, required: false, default: v1.0 }
     secrets:
       ANTHROPIC_API_KEY: { required: true }
       FACTORY_APP_PRIVATE_KEY: { required: true }
@@ -28,7 +28,7 @@ env:
 
 jobs:
   fix:
-    uses: davidwing-alt/software-factory/.github/workflows/run-agent.yml@main
+    uses: davidwing-alt/software-factory/.github/workflows/run-agent.yml@v1.0
     with:
       agent: fix
       issue: ${{ inputs.issue }}

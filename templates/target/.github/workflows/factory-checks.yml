@@ -20,9 +20,9 @@ permissions:
 jobs:
   checks:
     if: github.event_name != 'pull_request_review'
-    uses: davidwing-alt/software-factory/.github/workflows/checks.yml@main
+    uses: davidwing-alt/software-factory/.github/workflows/checks.yml@v1.0
   review:
     if: github.event_name == 'pull_request_review'
-    uses: davidwing-alt/software-factory/.github/workflows/approval-rerun.yml@main
+    uses: davidwing-alt/software-factory/.github/workflows/approval-rerun.yml@v1.0
     permissions:
       actions: write
